@@ -17,7 +17,9 @@ from linkedin_web_scraper.infra.openai.models import (
     load_response_schema,
 )
 
-DEFAULT_ANTHROPIC_MAX_TOKENS = 1024
+# max_tokens caps thinking plus response text together. 1024 truncated the JSON
+# mid-string on claude-haiku-5-5, which thinks by default.
+DEFAULT_ANTHROPIC_MAX_TOKENS = 4096
 
 
 class AnthropicConfigurationError(RuntimeError):
