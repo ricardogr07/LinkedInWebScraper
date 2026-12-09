@@ -9,9 +9,9 @@ state_dir = "artifacts/state"
 [scrape.daily]
 cities = ["Monterrey", "Guadalajara", "Mexico City"]
 position = "Data Scientist"
-enrichment_provider = "openai"
+enrichment_provider = "anthropic"
 enrichment_required = true
-enrichment_model = "gpt-4o-mini"
+enrichment_model = "claude-haiku-5-5"
 time_posted = "DAY"
 output_dir = "artifacts/jobs"
 combined_file_name = "linkedin_jobs_daily_mexico.csv"
