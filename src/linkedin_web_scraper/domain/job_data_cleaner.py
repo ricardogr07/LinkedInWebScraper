@@ -134,7 +134,12 @@ class JobDataCleaner:
     def clean_num_applicants(self, df_jobs: pd.DataFrame) -> pd.DataFrame:
         """Clean and standardize the number of applicants."""
 
-        def extract_num_applicants(text: str) -> int | str:
+        def extract_num_applicants(value: object) -> int | str:
+            # LinkedIn omits this field on some postings, so pandas hands us NaN
+            # (a float). Coerce before any string work.
+            if pd.isna(value):
+                return "N/A"
+            text = str(value)
             match = re.search(r"\d+", text)
             if match:
                 return int(match.group())
@@ -152,7 +157,7 @@ class JobDataCleaner:
         """Clean up the 'SeniorityLevel' column."""
         self.logger.info("Cleaning the 'SeniorityLevel' column.")
         df_jobs["SeniorityLevel"] = df_jobs["SeniorityLevel"].apply(
-            lambda value: "N/A" if "Not Applicable" in value else value
+            lambda value: "N/A" if pd.isna(value) or "Not Applicable" in str(value) else value
         )
         seniority_categories = [
             "Entry level",
@@ -178,7 +183,10 @@ class JobDataCleaner:
     def standardize_job_function(self, df_jobs: pd.DataFrame) -> pd.DataFrame:
         """Standardize the 'JobFunction' column."""
 
-        def standardize_job_function(text: str) -> str:
+        def standardize_job_function(value: object) -> str:
+            if pd.isna(value):
+                return "N/A"
+            text = str(value)
             if " and " in text:
                 text = text.replace(" and ", ", ")
             job_functions = text.split(", ")
