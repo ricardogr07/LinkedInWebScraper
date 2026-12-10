@@ -134,6 +134,8 @@ class LinkedInJobScraper:
 
         except Exception:
             self.logger.exception("An error occurred during the scraping process.")
+            if self.config.enrichment_required:
+                raise
             return pd.DataFrame()
 
     def scrape_jobs(self) -> pd.DataFrame:
@@ -201,6 +203,11 @@ class LinkedInJobScraper:
         try:
             return self.description_processor.process_job_descriptions(cleaned_jobs_with_details)
         except Exception:
+            if self.config.enrichment_required:
+                self.logger.exception(
+                    "Enrichment is required but processing failed. Failing the run."
+                )
+                raise
             self.logger.exception("Failed to enrich job descriptions. Returning base dataset.")
             return cleaned_jobs_with_details
 

@@ -234,6 +234,36 @@ def test_linkedin_job_scraper_returns_cleaned_jobs_when_openai_setup_fails(monke
     assert "ShortDescription" not in jobs.columns
 
 
+def test_linkedin_job_scraper_raises_when_required_enrichment_fails_at_runtime():
+    """A provider error must fail the run when enrichment is required.
+
+    Regression: a swallowed runtime error let the daily scrape exit 0 while
+    producing no enriched rows, so the workflow stayed green for seven weeks.
+    """
+
+    class FailingEnricher:
+        def extract_job_description(self, description: str) -> JobDescriptionEnrichment:
+            raise RuntimeError("provider exploded")
+
+    config = JobScraperConfig(
+        position="Data Scientist",
+        location="Monterrey",
+        enrichment_provider=EnrichmentProvider.OPENAI,
+        enrichment_required=True,
+    )
+
+    scraper = LinkedInJobScraper(
+        logger=LOGGER,
+        config=config,
+        job_scraper=FakeJobScraper(SCRAPED_JOBS.iloc[[0]], DETAILED_JOBS.iloc[[0]]),
+        job_data_cleaner=FakeCleaner(),
+        enricher=FailingEnricher(),
+    )
+
+    with pytest.raises(RuntimeError, match="provider exploded"):
+        scraper.run()
+
+
 def test_linkedin_job_scraper_raises_when_required_enrichment_is_unavailable(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     config = JobScraperConfig(
