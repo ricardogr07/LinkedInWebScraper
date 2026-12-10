@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta
+from typing import Any
 
 import pandas as pd
 
@@ -134,7 +135,7 @@ class JobDataCleaner:
     def clean_num_applicants(self, df_jobs: pd.DataFrame) -> pd.DataFrame:
         """Clean and standardize the number of applicants."""
 
-        def extract_num_applicants(value: object) -> int | str:
+        def extract_num_applicants(value: Any) -> int | str:
             # LinkedIn omits this field on some postings, so pandas hands us NaN
             # (a float). Coerce before any string work.
             if pd.isna(value):
@@ -183,7 +184,7 @@ class JobDataCleaner:
     def standardize_job_function(self, df_jobs: pd.DataFrame) -> pd.DataFrame:
         """Standardize the 'JobFunction' column."""
 
-        def standardize_job_function(value: object) -> str:
+        def standardize_job_function(value: Any) -> str:
             if pd.isna(value):
                 return "N/A"
             text = str(value)
