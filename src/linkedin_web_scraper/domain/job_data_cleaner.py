@@ -176,6 +176,9 @@ class JobDataCleaner:
     def standardize_employment_type(self, df_jobs: pd.DataFrame) -> pd.DataFrame:
         """Standardize 'EmploymentType' as a categorical variable."""
         self.logger.info("Standardizing 'EmploymentType' as a categorical variable.")
+        # A NaN in the column makes it into unique(), and a null category is a
+        # ValueError. Fill first so the missing value becomes a real category.
+        df_jobs["EmploymentType"] = df_jobs["EmploymentType"].fillna("N/A")
         df_jobs["EmploymentType"] = pd.Categorical(
             df_jobs["EmploymentType"], categories=df_jobs["EmploymentType"].unique()
         )
@@ -206,7 +209,8 @@ class JobDataCleaner:
     def split_job_functions(self, df_jobs: pd.DataFrame) -> pd.DataFrame:
         """Split 'JobFunction' into three separate columns."""
 
-        def split_job_functions(text: str) -> pd.Series:
+        def split_job_functions(value: Any) -> pd.Series:
+            text = "N/A" if pd.isna(value) else str(value)
             job_functions = text.split(", ")
             values = [
                 job_functions[index] if len(job_functions) > index else None for index in range(3)
@@ -250,7 +254,10 @@ class JobDataCleaner:
             match = re.search(r"\d+", text)
             return int(match.group()) if match is not None else 1
 
-        def convert_posted_time(text: str):
+        def convert_posted_time(value: Any):
+            if pd.isna(value):
+                return "N/A"
+            text = str(value)
             today = datetime.today()
 
             if "hour" in text:

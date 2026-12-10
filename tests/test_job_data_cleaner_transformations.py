@@ -106,9 +106,9 @@ def test_clean_extracted_job_data_survives_missing_optional_fields() -> None:
         {
             "NumApplicants": ["Over 200 applicants", float("nan"), "47 applicants"],
             "SeniorityLevel": ["Mid-Senior level", float("nan"), "Not Applicable"],
-            "EmploymentType": ["Full-time"] * 3,
+            "EmploymentType": ["Full-time", float("nan"), "Contract"],
             "JobFunction": ["Engineering and IT", float("nan"), "Other"],
-            "PostedTime": ["2 days ago"] * 3,
+            "PostedTime": ["2 days ago", float("nan"), "3 weeks ago"],
             "Title": ["t"] * 3,
             "Company": ["c"] * 3,
             "Location": ["l"] * 3,
@@ -128,3 +128,8 @@ def test_clean_extracted_job_data_survives_missing_optional_fields() -> None:
     assert cleaned["NumApplicants"].tolist() == [200, "N/A", 47]
     assert cleaned["SeniorityLevel"].tolist()[1:] == ["N/A", "N/A"]
     assert cleaned["JobFunction1"].tolist()[1] == "N/A"
+    # Every optional field NaN on one row must still survive the whole chain:
+    # EmploymentType became a null Categorical category, and PostedTime and
+    # JobFunction both did string work on the float.
+    assert str(cleaned["EmploymentType"].tolist()[1]) == "N/A"
+    assert cleaned["DatePosted"].tolist()[1] == "N/A"
