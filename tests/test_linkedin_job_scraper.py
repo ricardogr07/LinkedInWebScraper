@@ -234,6 +234,37 @@ def test_linkedin_job_scraper_returns_cleaned_jobs_when_openai_setup_fails(monke
     assert "ShortDescription" not in jobs.columns
 
 
+def test_linkedin_job_scraper_raises_when_a_cleaning_stage_fails():
+    """A broken stage before enrichment must fail the run, not empty it.
+
+    Regression: clean_job_details raised TypeError on a NaN NumApplicants,
+    returned an empty frame, and enrichment then reported "Processing 0 job
+    descriptions" on a green run that persisted nothing.
+    """
+
+    class ExplodingCleaner(FakeCleaner):
+        def clean_extracted_job_data(self, df_jobs):
+            raise TypeError("expected string or bytes-like object, got 'float'")
+
+    config = JobScraperConfig(
+        position="Data Scientist",
+        location="Monterrey",
+        enrichment_provider=EnrichmentProvider.OPENAI,
+        enrichment_required=True,
+    )
+
+    scraper = LinkedInJobScraper(
+        logger=LOGGER,
+        config=config,
+        job_scraper=FakeJobScraper(SCRAPED_JOBS.iloc[[0]], DETAILED_JOBS.iloc[[0]]),
+        job_data_cleaner=ExplodingCleaner(),
+        enricher=FakeEnricher(),
+    )
+
+    with pytest.raises(TypeError):
+        scraper.run()
+
+
 def test_linkedin_job_scraper_raises_when_required_enrichment_fails_at_runtime():
     """A provider error must fail the run when enrichment is required.
 

@@ -92,3 +92,39 @@ def test_process_enriched_job_data_derives_experience_studies_and_tech_stack():
     assert processed["Languages"].tolist() == [1, 0]
     assert processed["Cloud"].tolist() == [0, 0]
     assert processed["Other"].tolist() == [0, 1]
+
+
+def test_clean_extracted_job_data_survives_missing_optional_fields() -> None:
+    """LinkedIn omits these fields on some postings, which pandas gives us as NaN.
+
+    Regression: a NaN NumApplicants raised TypeError inside the cleaner, the
+    caller swallowed it and returned an empty frame, and the whole city's jobs
+    were dropped before enrichment ever saw them.
+    """
+    cleaner = JobDataCleaner()
+    df_jobs = pd.DataFrame(
+        {
+            "NumApplicants": ["Over 200 applicants", float("nan"), "47 applicants"],
+            "SeniorityLevel": ["Mid-Senior level", float("nan"), "Not Applicable"],
+            "EmploymentType": ["Full-time"] * 3,
+            "JobFunction": ["Engineering and IT", float("nan"), "Other"],
+            "PostedTime": ["2 days ago"] * 3,
+            "Title": ["t"] * 3,
+            "Company": ["c"] * 3,
+            "Location": ["l"] * 3,
+            "Remote": ["r"] * 3,
+            "Industries": ["i"] * 3,
+            "Description": ["d1", "d2", "d3"],
+            "Url": ["u"] * 3,
+            "JobID": ["1", "2", "3"],
+        }
+    )
+
+    cleaned = cleaner.clean_extracted_job_data(df_jobs)
+
+    # No row is lost, and the descriptions reach enrichment intact.
+    assert len(cleaned) == 3
+    assert cleaned["Description"].tolist() == ["d1", "d2", "d3"]
+    assert cleaned["NumApplicants"].tolist() == [200, "N/A", 47]
+    assert cleaned["SeniorityLevel"].tolist()[1:] == ["N/A", "N/A"]
+    assert cleaned["JobFunction1"].tolist()[1] == "N/A"

@@ -138,6 +138,18 @@ class LinkedInJobScraper:
                 raise
             return pd.DataFrame()
 
+    def _empty_or_raise(self, message: str) -> pd.DataFrame:
+        """Log the active exception, then fail the run if enrichment is required.
+
+        Every stage below used to swallow its exception and return an empty frame,
+        so a broken stage produced a green run with no data. When the caller
+        declared enrichment required, silence is never the right answer.
+        """
+        self.logger.exception(message)
+        if self.config.enrichment_required:
+            raise
+        return pd.DataFrame()
+
     def scrape_jobs(self) -> pd.DataFrame:
         """Scrape jobs from LinkedIn using JobScraper."""
         try:
@@ -146,8 +158,7 @@ class LinkedInJobScraper:
                 self.logger.warning("No jobs found for %s positions.", self.config.position)
             return scraped_jobs
         except Exception:
-            self.logger.exception("Failed to scrape jobs.")
-            return pd.DataFrame()
+            return self._empty_or_raise("Failed to scrape jobs.")
 
     def clean_jobs(self, scraped_jobs: pd.DataFrame) -> pd.DataFrame:
         """Clean the scraped job data using JobDataCleaner."""
@@ -163,8 +174,7 @@ class LinkedInJobScraper:
                 )
             return cleaned_jobs
         except Exception:
-            self.logger.exception("Failed to clean jobs data.")
-            return pd.DataFrame()
+            return self._empty_or_raise("Failed to clean jobs data.")
 
     def classify_jobs(self, cleaned_jobs: pd.DataFrame) -> pd.DataFrame:
         """Classify job titles using JobTitleClassifier."""
@@ -174,24 +184,21 @@ class LinkedInJobScraper:
                 self.logger.warning("No jobs remain after classification.")
             return classified_jobs
         except Exception:
-            self.logger.exception("Failed to classify job titles.")
-            return pd.DataFrame()
+            return self._empty_or_raise("Failed to classify job titles.")
 
     def fetch_job_details(self, classified_jobs: pd.DataFrame) -> pd.DataFrame:
         """Fetch job-detail pages for the classified job dataframe."""
         try:
             return self.job_scraper.fetch_job_details(classified_jobs)
         except Exception:
-            self.logger.exception("Failed to fetch job details.")
-            return pd.DataFrame()
+            return self._empty_or_raise("Failed to fetch job details.")
 
     def clean_job_details(self, jobs_with_details: pd.DataFrame) -> pd.DataFrame:
         """Clean the extracted job details before optional enrichment."""
         try:
             return self.job_data_cleaner.clean_extracted_job_data(jobs_with_details)
         except Exception:
-            self.logger.exception("Failed to clean extracted job data.")
-            return pd.DataFrame()
+            return self._empty_or_raise("Failed to clean extracted job data.")
 
     def enrich_jobs_with_descriptions(
         self, cleaned_jobs_with_details: pd.DataFrame
@@ -219,4 +226,6 @@ class LinkedInJobScraper:
             )
         except Exception:
             self.logger.exception("Failed during final job data processing.")
+            if self.config.enrichment_required:
+                raise
             return enriched_jobs
