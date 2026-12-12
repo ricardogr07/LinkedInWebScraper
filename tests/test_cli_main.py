@@ -4,6 +4,8 @@ import importlib
 import sys
 from io import StringIO
 
+from linkedin_web_scraper.application.enrichment_backfill import BackfillSummary
+
 cli_main_module = importlib.import_module("linkedin_web_scraper.interfaces.cli.main")
 
 
@@ -12,6 +14,7 @@ class FakeRunner:
     run_daily_calls: list[object] = []
     run_once_calls: list[object] = []
     export_calls: list[object] = []
+    backfill_calls: list[dict] = []
 
     def __init__(self, logger=None):
         self.logger = logger
@@ -40,12 +43,28 @@ class FakeRunner:
         type(self).export_calls.append(runtime_config)
         return None
 
+    def describe_backfill(self, runtime_config, *, batch_size=100):
+        type(self).describe_calls.append("backfill")
+        return {"command": "backfill", "gap_rows": 10415, "applied": False}
+
+    def run_backfill(self, runtime_config, *, phase="all", limit=0, batch_size=100):
+        type(self).backfill_calls.append(
+            {
+                "phase": phase,
+                "limit": limit,
+                "batch_size": batch_size,
+                "enrichment_model": runtime_config.scrape_daily.enrichment_model,
+            }
+        )
+        return BackfillSummary(gap_rows=2, copied=2, applied=True, phase=phase)
+
 
 def _reset_fake_runner() -> None:
     FakeRunner.describe_calls.clear()
     FakeRunner.run_daily_calls.clear()
     FakeRunner.run_once_calls.clear()
     FakeRunner.export_calls.clear()
+    FakeRunner.backfill_calls.clear()
 
 
 def test_cli_main_defaults_to_daily_run():
@@ -119,3 +138,50 @@ def test_cli_main_export_command_uses_runner():
     assert result == 0
     assert len(FakeRunner.export_calls) == 1
     assert FakeRunner.export_calls[0].export.run_id == "run-123"
+
+
+def test_cli_main_backfill_defaults_to_dry_run():
+    _reset_fake_runner()
+    output = StringIO()
+
+    result = cli_main_module.main(
+        ["backfill"],
+        runner_cls=FakeRunner,
+        configure_logging_fn=lambda **kwargs: None,
+        logger_factory=lambda name: object(),
+        stdout=output,
+    )
+
+    assert result == 0
+    assert FakeRunner.describe_calls == ["backfill"]
+    assert not FakeRunner.backfill_calls
+    assert "backfill" in output.getvalue()
+
+
+def test_cli_main_backfill_apply_invokes_runner():
+    _reset_fake_runner()
+    output = StringIO()
+
+    result = cli_main_module.main(
+        [
+            "backfill",
+            "--apply",
+            "--phase",
+            "copy",
+            "--limit",
+            "5",
+            "--enrichment-model",
+            "claude-haiku-5-5",
+        ],
+        runner_cls=FakeRunner,
+        configure_logging_fn=lambda **kwargs: None,
+        logger_factory=lambda name: object(),
+        stdout=output,
+    )
+
+    assert result == 0
+    assert not FakeRunner.describe_calls
+    assert len(FakeRunner.backfill_calls) == 1
+    assert FakeRunner.backfill_calls[0]["phase"] == "copy"
+    assert FakeRunner.backfill_calls[0]["limit"] == 5
+    assert FakeRunner.backfill_calls[0]["enrichment_model"] == "claude-haiku-5-5"

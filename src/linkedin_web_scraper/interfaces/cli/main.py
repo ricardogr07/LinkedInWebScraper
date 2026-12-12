@@ -68,6 +68,32 @@ def build_parser() -> argparse.ArgumentParser:
     export_parser.add_argument("--file-name")
     export_parser.add_argument("--output-dir")
 
+    backfill_parser = subparsers.add_parser(
+        "backfill",
+        parents=[common_parent],
+        help="Backfill enrichments for job snapshots that have none.",
+    )
+    backfill_parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="Write the backfill. Without this the command only surveys the gap.",
+    )
+    backfill_parser.add_argument(
+        "--phase",
+        choices=["copy", "api", "all"],
+        default="all",
+        help="copy fills from existing enrichments, api calls the provider.",
+    )
+    backfill_parser.add_argument(
+        "--limit",
+        type=int,
+        default=25,
+        help="Cap the API phase to this many distinct jobs. 0 means uncapped.",
+    )
+    backfill_parser.add_argument("--batch-size", type=int, default=100)
+    backfill_parser.add_argument("--enrichment-provider", choices=["none", "openai", "anthropic"])
+    backfill_parser.add_argument("--enrichment-model")
+
     return parser
 
 
@@ -131,6 +157,17 @@ def _apply_export_overrides(runtime_config: RuntimeConfig, args: argparse.Namesp
     config.__post_init__()
 
 
+def _apply_backfill_overrides(runtime_config: RuntimeConfig, args: argparse.Namespace) -> None:
+    # The backfill reuses the daily enrichment settings rather than owning a config
+    # section: the provider and model it should call are the ones the daily run uses.
+    config = runtime_config.scrape_daily
+    if getattr(args, "enrichment_model", None):
+        config.enrichment_model = args.enrichment_model
+    if getattr(args, "enrichment_provider", None):
+        config.enrichment_provider = args.enrichment_provider
+    config.__post_init__()
+
+
 def _resolve_command(args: argparse.Namespace) -> tuple[str, str | None]:
     if args.command is None:
         return ("scrape", "daily")
@@ -181,6 +218,22 @@ def main(
             return 0
         runner.export_run(runtime_config)
         return 0
+
+    if command == "backfill":
+        _apply_backfill_overrides(runtime_config, parsed_args)
+        batch_size = getattr(parsed_args, "batch_size", 100)
+        if not getattr(parsed_args, "apply", False):
+            plan = runner.describe_backfill(runtime_config, batch_size=batch_size)
+            print(_format_plan(plan), file=output)
+            return 0
+        summary = runner.run_backfill(
+            runtime_config,
+            phase=getattr(parsed_args, "phase", "all"),
+            limit=getattr(parsed_args, "limit", 0),
+            batch_size=batch_size,
+        )
+        print(_format_plan(summary.as_plan()), file=output)
+        return summary.exit_code()
 
     parser.error("A valid command is required.")
     return 2
