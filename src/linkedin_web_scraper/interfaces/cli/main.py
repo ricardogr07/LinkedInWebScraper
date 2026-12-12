@@ -222,7 +222,13 @@ def main(
     if command == "backfill":
         _apply_backfill_overrides(runtime_config, parsed_args)
         batch_size = getattr(parsed_args, "batch_size", 100)
-        if not getattr(parsed_args, "apply", False):
+        # --dry-run wins over --apply. The flag is inherited from common_parent and
+        # documented as "without running it", so the safe reading of a contradictory
+        # pair is the one that does not spend money.
+        survey_only = getattr(parsed_args, "dry_run", False) or not getattr(
+            parsed_args, "apply", False
+        )
+        if survey_only:
             plan = runner.describe_backfill(runtime_config, batch_size=batch_size)
             print(_format_plan(plan), file=output)
             return 0

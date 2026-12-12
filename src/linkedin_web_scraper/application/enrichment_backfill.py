@@ -18,6 +18,17 @@ import pandas as pd
 from linkedin_web_scraper.config.options import EnrichmentProvider
 from linkedin_web_scraper.infra.logging import Logger, resolve_logger
 from linkedin_web_scraper.infra.openai.job_description_processor import JobDescriptionProcessor
+from linkedin_web_scraper.infra.openai.models import NOT_AVAILABLE
+
+# The value-bearing enrichment fields, excluding the provenance columns a failed call
+# still populates. Used to tell a failed provider call from a genuinely empty result.
+_ENRICHMENT_VALUE_COLUMNS = (
+    "ShortDescription",
+    "TechStack",
+    "YoE",
+    "MinLevelStudies",
+    "English",
+)
 
 # USD per million tokens, (input, output). Used only to put a number on the API phase
 # before it runs; an unknown model yields None rather than a wrong figure.
@@ -106,10 +117,24 @@ class BackfillSummary:
         written = self.copied + self.enriched
         if self.actionable_rows and not (written + self.skipped_existing):
             return 1
-        attempted = written + self.copy_failed + self.api_failed
-        if attempted and (self.copy_failed + self.api_failed) > attempted // 10:
+        # empty_result counts too: a row that came back with nothing is a row this run
+        # failed to fill, whatever the reason, and a run that mostly fails is not green.
+        failed = self.copy_failed + self.api_failed + self.empty_result
+        attempted = written + failed
+        if attempted and failed > attempted // 10:
             return 1
         return 0
+
+
+def _has_enrichment(row: dict[str, Any]) -> bool:
+    """True when an enriched row carries at least one real value.
+
+    Mirrors the rejection in SQLiteScrapeStorage._build_enrichment_record so the service
+    can tell a failed provider call from a row that simply had nothing to extract.
+    """
+    return any(
+        row.get(column) not in (None, "", NOT_AVAILABLE) for column in _ENRICHMENT_VALUE_COLUMNS
+    )
 
 
 @dataclass(slots=True)
@@ -253,6 +278,16 @@ class EnrichmentBackfillService:
         for enriched_row in enriched.to_dict(orient="records"):
             row = {str(key): value for key, value in enriched_row.items()}
             job_id = str(row.get("JobID") or "")
+
+            if not _has_enrichment(row):
+                # Every row here was sent with a usable description, so a result with no
+                # enrichment means the provider call failed. The processor runs with
+                # enrichment_required=False and swallows that exception, returning the
+                # row at its N/A defaults, so this is the only place it can be counted.
+                self.logger.warning("Enrichment produced no values for job %s.", job_id)
+                summary.api_failed += len(rows_by_job.get(job_id, []))
+                continue
+
             for run_id, target_job_id in rows_by_job.get(job_id, []):
                 try:
                     stored = self.storage.store_enrichment_row(

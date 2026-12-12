@@ -185,3 +185,22 @@ def test_cli_main_backfill_apply_invokes_runner():
     assert FakeRunner.backfill_calls[0]["phase"] == "copy"
     assert FakeRunner.backfill_calls[0]["limit"] == 5
     assert FakeRunner.backfill_calls[0]["enrichment_model"] == "claude-haiku-5-5"
+
+
+def test_cli_main_backfill_dry_run_overrides_apply():
+    # --dry-run is inherited from the shared parent parser and documented as "without
+    # running it", so a contradictory pair must take the path that does not spend money.
+    _reset_fake_runner()
+    output = StringIO()
+
+    result = cli_main_module.main(
+        ["backfill", "--apply", "--dry-run"],
+        runner_cls=FakeRunner,
+        configure_logging_fn=lambda **kwargs: None,
+        logger_factory=lambda name: object(),
+        stdout=output,
+    )
+
+    assert result == 0
+    assert FakeRunner.describe_calls == ["backfill"]
+    assert not FakeRunner.backfill_calls

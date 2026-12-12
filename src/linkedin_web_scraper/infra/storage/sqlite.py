@@ -171,18 +171,55 @@ class SQLiteScrapeStorage(ScrapeStorage):
         self.logger.info("Persisted %s jobs for run %s.", len(records), run_id)
 
     def load_run_jobs(self, run_id: str) -> pd.DataFrame:
-        """Load the persisted dataframe rows for one scrape run."""
+        """Load the persisted dataframe rows for one scrape run.
+
+        Enrichment values are merged in from job_enrichments rather than read only from
+        the snapshot payload, so a backfilled run exports its enrichment instead of the
+        unenriched text it was first stored with. The snapshot payload still wins when it
+        already carries a value, which keeps a normal scrape byte-identical.
+        """
         with self.session_factory() as session:
             snapshots = session.execute(
-                select(JobSnapshotRecord.row_json)
+                select(JobSnapshotRecord.job_id, JobSnapshotRecord.row_json)
                 .where(JobSnapshotRecord.run_id == run_id)
                 .order_by(JobSnapshotRecord.snapshot_order.asc())
-            ).scalars()
-            records = [json.loads(row_json) for row_json in snapshots]
+            ).all()
+            if not snapshots:
+                return pd.DataFrame()
 
-        if not records:
-            return pd.DataFrame()
+            enrichments = session.execute(
+                select(JobEnrichmentRecord).where(JobEnrichmentRecord.run_id == run_id)
+            ).scalars()
+            by_job_id = {record.job_id: record for record in enrichments}
+
+        records = []
+        for job_id, row_json in snapshots:
+            row = json.loads(row_json)
+            enrichment = by_job_id.get(job_id)
+            if enrichment is not None:
+                self._merge_enrichment_into_row(row, enrichment)
+            records.append(row)
+
         return pd.DataFrame(records)
+
+    @staticmethod
+    def _merge_enrichment_into_row(row: dict[str, Any], record: JobEnrichmentRecord) -> None:
+        """Fill absent enrichment columns in a snapshot row from its persisted record."""
+        persisted = {
+            "ShortDescription": record.short_description,
+            "TechStack": record.tech_stack,
+            "YoE": record.years_of_experience,
+            "MinLevelStudies": record.minimum_level_of_studies,
+            "English": record.english_requirement,
+            "EnrichmentModel": record.enrichment_model,
+            "EnrichmentResponseId": record.enrichment_response_id,
+            "EnrichmentRawPayload": record.raw_payload_json,
+        }
+        for column, value in persisted.items():
+            if value is None:
+                continue
+            if row.get(column) in (None, "", NOT_AVAILABLE):
+                row[column] = value
 
     def iter_enrichment_gaps(self, *, batch_size: int = 100) -> Iterator[tuple[str, str, bool]]:
         """Yield (run_id, job_id, copy_source_exists) for snapshots with no enrichment row.

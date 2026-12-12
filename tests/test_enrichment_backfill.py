@@ -226,7 +226,11 @@ def test_api_phase_fans_one_call_out_to_every_gap_row():
     assert summary.enriched == 2
 
 
-def test_api_phase_counts_empty_results_without_writing_blanks():
+def test_api_phase_counts_a_valueless_result_as_an_api_failure():
+    # The processor runs with enrichment_required=False, so a failed provider call comes
+    # back as a row at its N/A defaults rather than an exception. Every row reaching the
+    # provider had a usable description, so a valueless result is a failure, not an empty
+    # one: counting it as "empty" let 99 failures out of 100 exit 0.
     storage = _build_storage("api-empty")
     _seed_run(storage, [_job_row("job-a", enriched=False)])
 
@@ -235,10 +239,42 @@ def test_api_phase_counts_empty_results_without_writing_blanks():
     service = EnrichmentBackfillService(storage, processor_factory=lambda: processor)
     summary, plan = service.survey(enrichment_model="claude-haiku-5-5")
     service.run_api_phase(plan.needs_api, summary, limit=0)
+    summary.applied = True
+    summary.phase = "api"
 
     assert summary.enriched == 0
-    assert summary.empty_result == 1
+    assert summary.api_failed == 1
     assert _count_enrichments(storage) == 0
+    assert summary.exit_code() == 1
+
+
+def test_api_phase_failures_fan_out_to_every_gap_row_of_the_job():
+    storage = _build_storage("api-failure-fanout")
+    _seed_run(storage, [_job_row("job-a", enriched=False)])
+    _seed_run(storage, [_job_row("job-a", enriched=False)])
+
+    description = "Build ML pipelines and ship models to production."
+    processor = _StubProcessor(failing_descriptions={description})
+    service = EnrichmentBackfillService(storage, processor_factory=lambda: processor)
+    summary, plan = service.survey(enrichment_model="claude-haiku-5-5")
+    service.run_api_phase(plan.needs_api, summary, limit=0)
+
+    # One failed call, two gap rows left unfilled.
+    assert summary.api_failed == 2
+    assert summary.enriched == 0
+
+
+def test_exit_code_is_one_when_most_api_calls_fail():
+    # The case Codex flagged: one success and 99 provider failures must not exit 0.
+    summary = BackfillSummary(
+        gap_rows=100,
+        needs_api_rows=100,
+        enriched=1,
+        api_failed=99,
+        applied=True,
+        phase="api",
+    )
+    assert summary.exit_code() == 1
 
 
 def test_api_phase_is_skipped_without_a_processor():
@@ -340,3 +376,36 @@ def test_remaining_gap_rows_reports_what_is_left():
     summary = BackfillSummary(gap_rows=10415, copied=7639, enriched=25, applied=True)
     assert summary.remaining_gap_rows == 2751
     assert summary.as_plan()["remaining_gap_rows"] == 2751
+
+
+def test_load_run_jobs_merges_backfilled_enrichment():
+    # Without this, a backfilled run still exports its original unenriched rows: the
+    # backfill writes job_enrichments while load_run_jobs read only the snapshot payload.
+    storage = _build_storage("export-merge")
+    _seed_run(storage, [_job_row("job-a", enriched=True)])
+    gap_run = _seed_run(storage, [_job_row("job-a", enriched=False)])
+
+    before = storage.load_run_jobs(gap_run)
+    assert "TechStack" not in before.columns
+
+    assert storage.copy_enrichment(run_id=gap_run, job_id="job-a") is True
+
+    after = storage.load_run_jobs(gap_run)
+    assert after.loc[0, "TechStack"] == "Python, SQL"
+    assert after.loc[0, "EnrichmentModel"] == "gpt-4o-mini-2024-07-18"
+
+
+def test_load_run_jobs_keeps_the_snapshot_value_when_it_already_has_one():
+    # A normal enriched scrape must round-trip unchanged; the merge only fills blanks.
+    storage = _build_storage("export-no-clobber")
+    run_id = _seed_run(storage, [_job_row("job-a", enriched=True)])
+
+    loaded = storage.load_run_jobs(run_id)
+
+    assert loaded.loc[0, "TechStack"] == "Python, SQL"
+    assert loaded.loc[0, "ShortDescription"] == "Build ML pipelines."
+
+
+def test_load_run_jobs_returns_empty_for_an_unknown_run():
+    storage = _build_storage("export-unknown-run")
+    assert storage.load_run_jobs("no-such-run").empty
