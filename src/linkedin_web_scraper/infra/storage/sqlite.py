@@ -12,14 +12,15 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from sqlalchemy import create_engine, delete, inspect, select, text
+from sqlalchemy import create_engine, delete, exists, func, inspect, select, text, tuple_
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from linkedin_web_scraper.application.storage import ScrapeRunContext, ScrapeStorage
@@ -134,6 +135,9 @@ class SQLiteScrapeStorage(ScrapeStorage):
             records.append(row)
 
         with self.session_factory.begin() as session:
+            # This wipes every enrichment for the run, backfilled rows included. Safe only
+            # because begin_run mints a fresh uuid per run, so no caller ever re-stores an
+            # existing run_id. Reusing a run_id here would silently undo a backfill.
             session.execute(delete(JobSnapshotRecord).where(JobSnapshotRecord.run_id == run_id))
             session.execute(delete(JobEnrichmentRecord).where(JobEnrichmentRecord.run_id == run_id))
 
@@ -167,18 +171,209 @@ class SQLiteScrapeStorage(ScrapeStorage):
         self.logger.info("Persisted %s jobs for run %s.", len(records), run_id)
 
     def load_run_jobs(self, run_id: str) -> pd.DataFrame:
-        """Load the persisted dataframe rows for one scrape run."""
+        """Load the persisted dataframe rows for one scrape run.
+
+        Enrichment values are merged in from job_enrichments rather than read only from
+        the snapshot payload, so a backfilled run exports its enrichment instead of the
+        unenriched text it was first stored with. The snapshot payload still wins when it
+        already carries a value, which keeps a normal scrape byte-identical.
+        """
         with self.session_factory() as session:
             snapshots = session.execute(
-                select(JobSnapshotRecord.row_json)
+                select(JobSnapshotRecord.job_id, JobSnapshotRecord.row_json)
                 .where(JobSnapshotRecord.run_id == run_id)
                 .order_by(JobSnapshotRecord.snapshot_order.asc())
-            ).scalars()
-            records = [json.loads(row_json) for row_json in snapshots]
+            ).all()
+            if not snapshots:
+                return pd.DataFrame()
 
-        if not records:
-            return pd.DataFrame()
+            enrichments = session.execute(
+                select(JobEnrichmentRecord).where(JobEnrichmentRecord.run_id == run_id)
+            ).scalars()
+            by_job_id = {record.job_id: record for record in enrichments}
+
+        records = []
+        for job_id, row_json in snapshots:
+            row = json.loads(row_json)
+            enrichment = by_job_id.get(job_id)
+            if enrichment is not None:
+                self._merge_enrichment_into_row(row, enrichment)
+            records.append(row)
+
         return pd.DataFrame(records)
+
+    @staticmethod
+    def _merge_enrichment_into_row(row: dict[str, Any], record: JobEnrichmentRecord) -> None:
+        """Fill absent enrichment columns in a snapshot row from its persisted record."""
+        persisted = {
+            "ShortDescription": record.short_description,
+            "TechStack": record.tech_stack,
+            "YoE": record.years_of_experience,
+            "MinLevelStudies": record.minimum_level_of_studies,
+            "English": record.english_requirement,
+            "EnrichmentModel": record.enrichment_model,
+            "EnrichmentResponseId": record.enrichment_response_id,
+            "EnrichmentRawPayload": record.raw_payload_json,
+        }
+        for column, value in persisted.items():
+            if value is None:
+                continue
+            if row.get(column) in (None, "", NOT_AVAILABLE):
+                row[column] = value
+
+    def iter_enrichment_gaps(self, *, batch_size: int = 100) -> Iterator[tuple[str, str, bool]]:
+        """Yield (run_id, job_id, copy_source_exists) for snapshots with no enrichment row.
+
+        Deliberately does not select row_json: it is nearly the whole database, and the
+        survey only needs the keys. copy_source_exists says whether the same job_id was
+        already enriched under some other run, which is the free half of the backfill.
+        """
+        missing_enrichment = ~exists().where(
+            JobEnrichmentRecord.run_id == JobSnapshotRecord.run_id,
+            JobEnrichmentRecord.job_id == JobSnapshotRecord.job_id,
+        )
+        copy_source = exists().where(JobEnrichmentRecord.job_id == JobSnapshotRecord.job_id)
+        statement = (
+            select(
+                JobSnapshotRecord.run_id,
+                JobSnapshotRecord.job_id,
+                copy_source.label("copy_source_exists"),
+            )
+            .where(missing_enrichment)
+            .order_by(JobSnapshotRecord.id)
+            .execution_options(yield_per=batch_size)
+        )
+
+        with self.session_factory() as session:
+            for run_id, job_id, copy_source_exists in session.execute(statement):
+                yield (run_id, job_id, bool(copy_source_exists))
+
+    def count_description_chars(self, pairs: Sequence[tuple[str, str]]) -> int:
+        """Return the total row_json length for the given snapshot keys.
+
+        Used only to size the API phase. row_json is a superset of Description, so the
+        resulting token estimate is an upper bound, not a prediction.
+        """
+        if not pairs:
+            return 0
+
+        with self.session_factory() as session:
+            total = session.execute(
+                select(func.coalesce(func.sum(func.length(JobSnapshotRecord.row_json)), 0)).where(
+                    tuple_(JobSnapshotRecord.run_id, JobSnapshotRecord.job_id).in_(pairs)
+                )
+            ).scalar_one()
+        return int(total)
+
+    def load_snapshot_descriptions(
+        self, pairs: Sequence[tuple[str, str]]
+    ) -> dict[tuple[str, str], str]:
+        """Load the stored Description text for the given snapshot keys.
+
+        Call this one batch at a time. row_json dominates the database size, so holding
+        every gap row's payload at once is what would make a backfill memory-bound.
+        """
+        if not pairs:
+            return {}
+
+        descriptions: dict[tuple[str, str], str] = {}
+        with self.session_factory() as session:
+            rows = session.execute(
+                select(
+                    JobSnapshotRecord.run_id,
+                    JobSnapshotRecord.job_id,
+                    JobSnapshotRecord.row_json,
+                ).where(tuple_(JobSnapshotRecord.run_id, JobSnapshotRecord.job_id).in_(pairs))
+            )
+            for run_id, job_id, row_json in rows:
+                payload = json.loads(row_json)
+                description = str(payload.get("Description") or "").strip()
+                if description:
+                    descriptions[(run_id, job_id)] = description
+        return descriptions
+
+    def copy_enrichment(self, *, run_id: str, job_id: str) -> bool:
+        """Clone the newest enrichment for job_id onto run_id.
+
+        Returns False when there is nothing to copy or a row already exists, so a re-run
+        is a no-op rather than an error. Keeps the source enrichment_model verbatim: a
+        copied gpt-4o-mini row must not be disguised as fresh output from another model.
+        """
+        with self.session_factory.begin() as session:
+            if self._enrichment_exists(session, run_id=run_id, job_id=job_id):
+                return False
+
+            source = session.execute(
+                select(JobEnrichmentRecord)
+                .where(JobEnrichmentRecord.job_id == job_id)
+                .order_by(
+                    JobEnrichmentRecord.created_at.desc(),
+                    JobEnrichmentRecord.id.desc(),
+                )
+                .limit(1)
+            ).scalar_one_or_none()
+            if source is None:
+                return False
+
+            session.add(
+                JobEnrichmentRecord(
+                    run_id=run_id,
+                    job_id=job_id,
+                    short_description=source.short_description,
+                    tech_stack=source.tech_stack,
+                    years_of_experience=source.years_of_experience,
+                    minimum_level_of_studies=source.minimum_level_of_studies,
+                    english_requirement=source.english_requirement,
+                    enrichment_model=source.enrichment_model,
+                    enrichment_response_id=source.enrichment_response_id,
+                    raw_payload_json=source.raw_payload_json,
+                    created_at=utcnow(),
+                )
+            )
+            try:
+                session.flush()
+            except IntegrityError:
+                # The EXISTS check above covers a re-run; this covers two snapshots of the
+                # same job landing inside one batch, where neither saw the other yet.
+                session.rollback()
+                return False
+        return True
+
+    def store_enrichment_row(self, *, run_id: str, job_id: str, row: dict[str, Any]) -> bool:
+        """Insert one enrichment built from an enriched dataframe row.
+
+        Delegates to _build_enrichment_record so the English bool-to-text conversion and
+        the all-N/A rejection stay in one place. Returns False when the row carries no
+        usable enrichment or a row already exists.
+        """
+        record = self._build_enrichment_record(run_id=run_id, job_id=job_id, row=row)
+        if record is None:
+            return False
+
+        with self.session_factory.begin() as session:
+            if self._enrichment_exists(session, run_id=run_id, job_id=job_id):
+                return False
+            session.add(record)
+            try:
+                session.flush()
+            except IntegrityError:
+                session.rollback()
+                return False
+        return True
+
+    @staticmethod
+    def _enrichment_exists(session: Session, *, run_id: str, job_id: str) -> bool:
+        return (
+            session.execute(
+                select(JobEnrichmentRecord.id)
+                .where(
+                    JobEnrichmentRecord.run_id == run_id,
+                    JobEnrichmentRecord.job_id == job_id,
+                )
+                .limit(1)
+            ).scalar_one_or_none()
+            is not None
+        )
 
     def finish_run(
         self,
