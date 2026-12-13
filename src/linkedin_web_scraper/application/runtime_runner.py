@@ -11,6 +11,11 @@ from linkedin_web_scraper.application.daily_scrape_service import (
     DailyScrapeService,
     resolve_output_path,
 )
+from linkedin_web_scraper.application.enrichment_backfill import (
+    BackfillSummary,
+    EnrichmentBackfillService,
+    build_processor_factory,
+)
 from linkedin_web_scraper.config.runtime import RuntimeConfig
 from linkedin_web_scraper.config.storage import build_sqlite_storage_url
 from linkedin_web_scraper.infra.logging import Logger, resolve_logger
@@ -140,6 +145,58 @@ class RuntimeRunner:
             jobs.to_csv(output_path, index=False)
             self.logger.info("Exported %s persisted jobs to %s.", len(jobs), output_path)
             return output_path
+        finally:
+            self._dispose_storage(storage)
+
+    def describe_backfill(
+        self,
+        runtime_config: RuntimeConfig,
+        *,
+        batch_size: int = 100,
+    ) -> dict[str, object]:
+        """Survey the enrichment gap without writing anything."""
+        storage = self._build_storage(runtime_config)
+        try:
+            service = EnrichmentBackfillService(storage, logger=self.logger, batch_size=batch_size)
+            summary, _ = service.survey(
+                enrichment_model=runtime_config.scrape_daily.enrichment_model
+            )
+            return summary.as_plan()
+        finally:
+            self._dispose_storage(storage)
+
+    def run_backfill(
+        self,
+        runtime_config: RuntimeConfig,
+        *,
+        phase: str = "all",
+        limit: int = 0,
+        batch_size: int = 100,
+    ) -> BackfillSummary:
+        """Fill the enrichment gap, copy phase first, then the API phase."""
+        config = runtime_config.scrape_daily
+        storage = self._build_storage(runtime_config)
+        try:
+            service = EnrichmentBackfillService(
+                storage,
+                logger=self.logger,
+                batch_size=batch_size,
+                processor_factory=build_processor_factory(
+                    provider=config.enrichment_provider,
+                    model=config.enrichment_model,
+                    logger=self.logger,
+                ),
+            )
+            summary, plan = service.survey(enrichment_model=config.enrichment_model)
+            summary.applied = True
+            summary.phase = phase
+
+            if phase in ("all", "copy"):
+                service.run_copy_phase(plan.copyable, summary)
+            if phase in ("all", "api"):
+                service.run_api_phase(plan.needs_api, summary, limit=limit)
+
+            return summary
         finally:
             self._dispose_storage(storage)
 

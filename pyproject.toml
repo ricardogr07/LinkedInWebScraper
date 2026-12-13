@@ -125,6 +125,7 @@ project-includes = [
   "src/linkedin_web_scraper/application/storage.py",
   "src/linkedin_web_scraper/application/runtime_runner.py",
   "src/linkedin_web_scraper/application/release_manager.py",
+  "src/linkedin_web_scraper/application/enrichment_backfill.py",
   "src/linkedin_web_scraper/domain/job_data_cleaner.py",
   "src/linkedin_web_scraper/domain/job_title_classifier.py",
   "src/linkedin_web_scraper/infra/logging.py",
