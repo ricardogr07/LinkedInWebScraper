@@ -90,6 +90,32 @@ def test_daily_workflow_persists_release_state_and_artifacts() -> None:
     assert "[automation] Daily scrape failure" in text
 
 
+def test_backfill_workflow_shares_the_daily_concurrency_group() -> None:
+    text = _read(".github/workflows/backfill-enrichment.yml")
+    daily = _read(".github/workflows/daily-scrape.yml")
+
+    # Both jobs download the canonical state, mutate it, and re-upload with --clobber.
+    # Sharing one concurrency group is what stops a backfill and a scrape from silently
+    # discarding each other's writes.
+    assert "group: daily-scrape" in text
+    assert "group: daily-scrape" in daily
+    assert "cancel-in-progress: false" in text
+
+    # No fresh-start path: publishing an empty database over the canonical state would
+    # destroy it, so an absent asset must abort instead.
+    assert "allow_fresh_state" not in text
+    assert "Nothing to backfill" in text
+
+    # Writing, and publishing, happen only behind the explicit apply input.
+    assert "if: ${{ inputs.apply }}" in text
+    assert "Refusing to publish" in text
+    assert "gh release upload data-latest artifacts/state/linkedin_jobs.sqlite --clobber" in text
+
+
+def test_required_workflow_files_include_the_backfill() -> None:
+    assert (WORKFLOWS_DIR / "backfill-enrichment.yml").exists()
+
+
 def test_daily_runtime_config_is_valid_and_uses_managed_paths() -> None:
     config = tomllib.loads(_read(".github/runtime/daily.toml"))
     assert config["storage"]["state_dir"] == "artifacts/state"
