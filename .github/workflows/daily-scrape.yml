@@ -99,13 +99,36 @@ jobs:
           PY
 
       - name: Dry run the scheduled plan
-        run: linkedin-webscraper scrape daily --config .github/runtime/daily.toml --dry-run
+        shell: bash
+        run: |
+          set -euo pipefail
+          for config in .github/runtime/daily.toml \
+                        .github/runtime/software-developer.toml \
+                        .github/runtime/ai-ml-engineer.toml \
+                        .github/runtime/fde.toml; do
+            echo "::group::dry run ${config}"
+            linkedin-webscraper scrape daily --config "${config}" --dry-run
+            echo "::endgroup::"
+          done
 
       - name: Run daily scrape
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: linkedin-webscraper scrape daily --config .github/runtime/daily.toml
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Sequential on purpose. A matrix would quadruple the instantaneous
+          # request rate from one runner IP, which is what gets this scraper
+          # rate-limited into silent under-collection.
+          for config in .github/runtime/daily.toml \
+                        .github/runtime/software-developer.toml \
+                        .github/runtime/ai-ml-engineer.toml \
+                        .github/runtime/fde.toml; do
+            echo "::group::scrape ${config}"
+            linkedin-webscraper scrape daily --config "${config}"
+            echo "::endgroup::"
+          done
 
       - name: Publish state to data-latest release
         env:
