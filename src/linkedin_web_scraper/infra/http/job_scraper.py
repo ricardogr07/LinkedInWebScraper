@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import logging
 import math
+import random
+import time
+from collections.abc import Callable
 
 import pandas as pd
 import requests
@@ -27,6 +30,7 @@ class JobScraper:
         session: requests.Session | None = None,
         request_timeout: float | None = None,
         request_policy: HttpRequestPolicy | None = None,
+        sleep: Callable[[float], None] | None = None,
     ):
         """Initialize the scraper with config, logging, and HTTP dependencies."""
         self.config = config
@@ -36,6 +40,21 @@ class JobScraper:
         self.request_policy = base_policy.with_overrides(timeout=request_timeout)
         self.request_timeout = self.request_policy.timeout
         self.jobs: list[dict[str, str]] = []
+        self._sleep = sleep or time.sleep
+        self._requests_made = 0
+
+    def _fetch(self, url: str):
+        """Fetch one URL, pausing first unless it is the first request of this scraper."""
+        delay = self.request_policy.request_delay
+        if self._requests_made and delay:
+            self._sleep(delay + random.uniform(0, delay))
+        self._requests_made += 1
+        return fetch_until_success(
+            url,
+            self.logger,
+            session=self.session,
+            policy=self.request_policy,
+        )
 
     def scrape_jobs(self) -> pd.DataFrame:
         """Scrape jobs from LinkedIn across multiple pages."""
@@ -48,23 +67,27 @@ class JobScraper:
 
             total_pages = math.ceil(total_jobs / 10)
             self.logger.info("Found %s jobs. Scraping %s pages.", total_jobs, total_pages)
+            skipped_pages = 0
 
             for offset in range(0, total_jobs, 10):
                 current_page = offset // 10 + 1
-                target_url = self.generate_paginated_url(offset)
-                response = fetch_until_success(
-                    target_url,
-                    self.logger,
-                    session=self.session,
-                    policy=self.request_policy,
-                )
+                response = self._fetch(self.generate_paginated_url(offset))
 
                 if response is None:
+                    skipped_pages += 1
                     self.logger.error("Failed to fetch data for page %s.", current_page)
                     continue
 
                 self.logger.info("Parsing data for page %s/%s.", current_page, total_pages)
                 self.parse_job_data(response.content)
+
+            if skipped_pages:
+                self.logger.warning(
+                    "Skipped %s of %s result pages for %s; collection is incomplete.",
+                    skipped_pages,
+                    total_pages,
+                    self.config.remote,
+                )
 
             df = pd.DataFrame(self.jobs)
             if df.empty:
@@ -83,12 +106,7 @@ class JobScraper:
     def fetch_total_jobs(self) -> int:
         """Fetch and return the total number of jobs available for the search criteria."""
         try:
-            response = fetch_until_success(
-                self.generate_main_url(),
-                self.logger,
-                session=self.session,
-                policy=self.request_policy,
-            )
+            response = self._fetch(self.generate_main_url())
             if response is None:
                 self.logger.error("Failed to fetch the total number of jobs.")
                 return 0
@@ -171,17 +189,14 @@ class JobScraper:
         df_jobs = df_jobs.reset_index(drop=True)
         self.logger.info("Fetching job description for %s postings", df_jobs.shape[0])
         extracted_data = []
+        fetched_indices = []
 
         for index in range(df_jobs.shape[0]):
             jobid = str(df_jobs["JobID"][index])
-            response = fetch_until_success(
-                self.get_jobid_information(jobid),
-                self.logger,
-                session=self.session,
-                policy=self.request_policy,
-            )
+            response = self._fetch(self.get_jobid_information(jobid))
             if response is None:
                 continue
+            fetched_indices.append(index)
 
             soup = BeautifulSoup(response.content, "html.parser")
             seniority_level = "N/A"
@@ -244,8 +259,19 @@ class JobScraper:
             )
 
         self.logger.info("Finished fetching job descriptions for %s jobs.", len(extracted_data))
-        extracted_df = pd.DataFrame(extracted_data)
-        return pd.concat([df_jobs, extracted_df], axis=1)
+        failed = df_jobs.shape[0] - len(fetched_indices)
+        if failed:
+            self.logger.warning(
+                "Dropped %s of %s jobs whose detail page could not be fetched.",
+                failed,
+                df_jobs.shape[0],
+            )
+        # Join on the jobs that were actually fetched. A positional concat against the
+        # full frame shifted every description after a failure onto the wrong job.
+        # Dropping, not keeping, the failed rows: a NaN Description stringifies to
+        # "nan", which the enricher treats as real text and pays to enrich.
+        kept = df_jobs.iloc[fetched_indices].reset_index(drop=True)
+        return pd.concat([kept, pd.DataFrame(extracted_data)], axis=1)
 
     def get_jobid_information(self, jobid: str) -> str:
         """Generate the URL to fetch detailed job posting data based on job ID."""

@@ -9,6 +9,11 @@ DEFAULT_MAX_RETRIES = 5
 DEFAULT_INITIAL_BACKOFF = 1.0
 DEFAULT_MAX_BACKOFF = 60.0
 DEFAULT_RETRYABLE_STATUS_CODES = (429, 500, 502, 503, 504)
+# Pause between consecutive successful requests. Backoff only fires after a
+# failure, so without this the scraper hits LinkedIn as fast as responses return.
+# ponytail: fixed delay plus uniform jitter; upgrade to a token bucket if four
+# titles still trip rate limiting.
+DEFAULT_REQUEST_DELAY = 1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,6 +25,7 @@ class HttpRequestPolicy:
     initial_backoff: float = DEFAULT_INITIAL_BACKOFF
     max_backoff: float = DEFAULT_MAX_BACKOFF
     retryable_status_codes: tuple[int, ...] = DEFAULT_RETRYABLE_STATUS_CODES
+    request_delay: float = DEFAULT_REQUEST_DELAY
     user_agent_headers: tuple[dict[str, str], ...] = field(
         default_factory=lambda: tuple(dict(header) for header in USER_AGENT_HEADERS)
     )
@@ -29,6 +35,7 @@ class HttpRequestPolicy:
         object.__setattr__(self, "max_retries", int(self.max_retries))
         object.__setattr__(self, "initial_backoff", float(self.initial_backoff))
         object.__setattr__(self, "max_backoff", float(self.max_backoff))
+        object.__setattr__(self, "request_delay", float(self.request_delay))
         object.__setattr__(
             self,
             "retryable_status_codes",
@@ -48,6 +55,8 @@ class HttpRequestPolicy:
             raise ValueError("initial_backoff cannot be negative")
         if self.max_backoff <= 0:
             raise ValueError("max_backoff must be positive")
+        if self.request_delay < 0:
+            raise ValueError("request_delay cannot be negative")
         if not self.user_agent_headers:
             raise ValueError("user_agent_headers must contain at least one header")
 
