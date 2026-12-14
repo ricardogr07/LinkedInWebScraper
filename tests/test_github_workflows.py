@@ -126,12 +126,14 @@ def test_daily_runtime_config_is_valid_and_uses_managed_paths() -> None:
     assert config["scrape"]["daily"]["output_dir"] == "artifacts/jobs"
     assert config["logging"]["file_name"] == "daily-github-actions.log"
 
+
 _TITLE_CONFIGS = {
     "daily.toml": "Data Scientist",
     "software-developer.toml": "Software Developer",
     "ai-ml-engineer.toml": "AI/ML Engineer",
     "fde.toml": "Forward Deployed Engineer",
 }
+
 
 def test_every_title_config_is_valid_and_writes_its_own_files() -> None:
     combined_names: set[str] = set()
@@ -158,6 +160,7 @@ def test_every_title_config_is_valid_and_writes_its_own_files() -> None:
     assert len(combined_names) == len(_TITLE_CONFIGS)
     assert len(export_names) == len(_TITLE_CONFIGS)
     assert len(log_names) == len(_TITLE_CONFIGS)
+
 
 def test_daily_workflow_runs_every_title_config_sequentially() -> None:
     text = _read(".github/workflows/daily-scrape.yml")
