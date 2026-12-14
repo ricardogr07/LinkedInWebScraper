@@ -88,7 +88,7 @@ def test_anthropic_handler_extracts_structured_enrichment_from_messages_parse():
     enrichment = handler.extract_job_description("Build data products.")
 
     assert client.messages.last_kwargs is not None
-    assert client.messages.last_kwargs["model"] == "claude-haiku-4-5-20251001"
+    assert client.messages.last_kwargs["model"] == "claude-haiku-5-5"
     assert enrichment.short_description == "Build data products."
     assert enrichment.tech_stack == ("Python", "SQL")
     assert enrichment.years_of_experience == "3+ years"
@@ -133,3 +133,13 @@ def test_job_description_processor_works_with_anthropic_handler():
 
     assert enriched.loc[2, "ShortDescription"] == "N/A"
     assert enriched.loc[2, "English"] == "N/A"
+
+
+def test_anthropic_provider_defaults_to_current_haiku():
+    from linkedin_web_scraper.config.job_scraper_config import JobScraperConfig
+
+    config = JobScraperConfig(
+        position="Data Scientist", location="Monterrey", enrichment_provider="anthropic"
+    )
+    # Matches .github/runtime/*.toml, so a config that omits the model gets the same one.
+    assert config.enrichment_model == "claude-haiku-5-5"

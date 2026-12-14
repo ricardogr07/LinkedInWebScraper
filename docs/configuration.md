@@ -11,7 +11,7 @@ This project supports typed programmatic config and TOML-driven runtime config.
 - `position`: job title or search phrase
 - `location`: LinkedIn location text
 - `enrichment_provider`: `none`, `openai`, or `anthropic`, default `none`
-- `enrichment_model`: model name for the selected provider, defaults to `gpt-4o-mini` for OpenAI and `claude-haiku-4-5-20251001` for Anthropic
+- `enrichment_model`: model name for the selected provider, defaults to `gpt-4o-mini` for OpenAI and `claude-haiku-5-5` for Anthropic
 - `time_posted`: `TimePosted` enum value or matching string
 - `remote`: `RemoteType` enum value or matching string
 - `distance`: search radius
