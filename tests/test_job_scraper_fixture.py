@@ -115,3 +115,46 @@ def test_fetch_job_details_parses_detail_fixture():
     assert detailed_jobs.iloc[0]["PostedTime"] == "2 weeks ago"
     assert detailed_jobs.iloc[0]["NumApplicants"] == "Be among the first 25 applicants"
     assert "Python and SQL" in detailed_jobs.iloc[0]["Description"]
+
+
+def test_fetch_job_details_keeps_descriptions_on_their_own_job_when_one_fetch_fails():
+    scraper = _build_scraper()
+    detail_html = _read_fixture_text("linkedin_job_details.html")
+    df_jobs = pd.DataFrame(
+        [
+            {"Title": "First", "Url": "u1", "JobID": "1"},
+            {"Title": "Second", "Url": "u2", "JobID": "2"},
+            {"Title": "Third", "Url": "u3", "JobID": "3"},
+        ]
+    )
+    ok = SimpleNamespace(content=detail_html.encode("utf-8"))
+
+    with patch(
+        "linkedin_web_scraper.infra.http.job_scraper.fetch_until_success",
+        side_effect=[ok, None, ok],
+    ):
+        detailed_jobs = scraper.fetch_job_details(df_jobs)
+
+    # The failed job is dropped, not silently given the next job's description.
+    assert list(detailed_jobs["JobID"]) == ["1", "3"]
+    assert detailed_jobs["Description"].notna().all()
+
+
+def test_scraper_pauses_between_requests_but_not_before_the_first():
+    sleeps: list[float] = []
+    scraper = JobScraper(
+        config=JobScraperConfig(position="Data Scientist", location="Monterrey"),
+        logger=logging.getLogger("test-throttle"),
+        sleep=sleeps.append,
+    )
+
+    with patch(
+        "linkedin_web_scraper.infra.http.job_scraper.fetch_until_success",
+        return_value=None,
+    ):
+        for _ in range(3):
+            scraper._fetch("https://example.com")
+
+    delay = scraper.request_policy.request_delay
+    assert len(sleeps) == 2
+    assert all(delay <= s <= 2 * delay for s in sleeps)
