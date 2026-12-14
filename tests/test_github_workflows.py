@@ -22,6 +22,9 @@ def test_required_workflow_files_exist() -> None:
         WORKFLOWS_DIR / "release.yml",
         WORKFLOWS_DIR / "daily-scrape.yml",
         RUNTIME_DIR / "daily.toml",
+        RUNTIME_DIR / "software-developer.toml",
+        RUNTIME_DIR / "ai-ml-engineer.toml",
+        RUNTIME_DIR / "fde.toml",
     }
 
     missing = sorted(
@@ -122,6 +125,49 @@ def test_daily_runtime_config_is_valid_and_uses_managed_paths() -> None:
     assert config["scrape"]["daily"]["enrichment_provider"] == "anthropic"
     assert config["scrape"]["daily"]["output_dir"] == "artifacts/jobs"
     assert config["logging"]["file_name"] == "daily-github-actions.log"
+
+_TITLE_CONFIGS = {
+    "daily.toml": "Data Scientist",
+    "software-developer.toml": "Software Developer",
+    "ai-ml-engineer.toml": "AI/ML Engineer",
+    "fde.toml": "Forward Deployed Engineer",
+}
+
+def test_every_title_config_is_valid_and_writes_its_own_files() -> None:
+    combined_names: set[str] = set()
+    export_names: set[str] = set()
+    log_names: set[str] = set()
+
+    for file_name, position in _TITLE_CONFIGS.items():
+        config = tomllib.loads(_read(f".github/runtime/{file_name}"))
+        daily = config["scrape"]["daily"]
+
+        assert daily["position"] == position
+        # Every title shares one canonical database and writes into the managed paths.
+        assert config["storage"]["file_name"] == "linkedin_jobs.sqlite"
+        assert config["storage"]["state_dir"] == "artifacts/state"
+        assert daily["output_dir"] == "artifacts/jobs"
+        assert daily["enrichment_provider"] == "anthropic"
+        assert daily["enrichment_required"] is True
+
+        combined_names.add(daily["combined_file_name"])
+        export_names.add(config["export"]["file_name"])
+        log_names.add(config["logging"]["file_name"])
+
+    # Distinct CSV and log names per title, or each run overwrites the previous one.
+    assert len(combined_names) == len(_TITLE_CONFIGS)
+    assert len(export_names) == len(_TITLE_CONFIGS)
+    assert len(log_names) == len(_TITLE_CONFIGS)
+
+def test_daily_workflow_runs_every_title_config_sequentially() -> None:
+    text = _read(".github/workflows/daily-scrape.yml")
+
+    for file_name in _TITLE_CONFIGS:
+        assert f".github/runtime/{file_name}" in text
+
+    # One runner IP: a matrix would quadruple the instantaneous request rate.
+    assert "strategy:" not in text
+    assert "matrix:" not in text
 
 
 def test_tox_config_exposes_smoke_and_preflight() -> None:

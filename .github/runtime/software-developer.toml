@@ -1,0 +1,21 @@
+[logging]
+level = "INFO"
+file_name = "daily-github-actions-software-developer.log"
+
+[storage]
+file_name = "linkedin_jobs.sqlite"
+state_dir = "artifacts/state"
+
+[scrape.daily]
+cities = ["Monterrey", "Guadalajara", "Mexico City"]
+position = "Software Developer"
+enrichment_provider = "anthropic"
+enrichment_required = true
+enrichment_model = "claude-haiku-5-5"
+time_posted = "DAY"
+output_dir = "artifacts/jobs"
+combined_file_name = "linkedin_jobs_daily_mexico_software_developer.csv"
+
+[export]
+file_name = "linkedin_jobs_export_software_developer.csv"
+output_dir = "artifacts/jobs"
