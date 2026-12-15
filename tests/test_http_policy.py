@@ -199,3 +199,102 @@ def test_job_scraper_passes_request_policy_to_fetches():
     assert fetch_mock.call_args.kwargs["session"] is session
     assert fetch_mock.call_args.kwargs["policy"] is scraper.request_policy
     assert scraper.request_timeout == scraper.request_policy.timeout
+
+
+@patch("random.choice", return_value={"User-Agent": "Mozilla/5.0"})
+def test_fetch_until_success_waits_the_server_requested_retry_after(mock_random_choice):
+    session = MagicMock()
+    session.get.return_value = MagicMock(status_code=429, headers={"Retry-After": "30"})
+    sleep_calls: list[float] = []
+    policy = HttpRequestPolicy(
+        max_retries=2,
+        initial_backoff=1,
+        max_backoff=60,
+        retryable_status_codes=(429,),
+        user_agent_headers=({"User-Agent": "Mozilla/5.0"},),
+    )
+
+    fetch_until_success(
+        "http://example.com",
+        logger=logging.getLogger("retry-after"),
+        session=session,
+        policy=policy,
+        sleep=sleep_calls.append,
+    )
+
+    # Server asked for 30s; a 1s backoff would keep the rate limit alive.
+    assert sleep_calls == [30]
+
+
+@patch("random.choice", return_value={"User-Agent": "Mozilla/5.0"})
+def test_retry_after_is_capped_by_max_backoff(mock_random_choice):
+    session = MagicMock()
+    session.get.return_value = MagicMock(status_code=429, headers={"Retry-After": "3600"})
+    sleep_calls: list[float] = []
+    policy = HttpRequestPolicy(
+        max_retries=2,
+        initial_backoff=1,
+        max_backoff=15,
+        retryable_status_codes=(429,),
+        user_agent_headers=({"User-Agent": "Mozilla/5.0"},),
+    )
+
+    fetch_until_success(
+        "http://example.com",
+        logger=logging.getLogger("retry-after-cap"),
+        session=session,
+        policy=policy,
+        sleep=sleep_calls.append,
+    )
+
+    assert sleep_calls == [15]
+
+
+@patch("random.choice", return_value={"User-Agent": "Mozilla/5.0"})
+def test_fetch_until_success_warns_with_the_status_code_when_it_gives_up(
+    mock_random_choice, caplog
+):
+    session = MagicMock()
+    session.get.return_value = MagicMock(status_code=404, headers={})
+    policy = HttpRequestPolicy(
+        max_retries=2,
+        initial_backoff=1,
+        retryable_status_codes=(429,),
+        user_agent_headers=({"User-Agent": "Mozilla/5.0"},),
+    )
+
+    with caplog.at_level(logging.WARNING, logger="giving-up"):
+        fetch_until_success(
+            "http://example.com/job/1",
+            logger=logging.getLogger("giving-up"),
+            session=session,
+            policy=policy,
+            sleep=lambda _: None,
+        )
+
+    # Without the status code in the run log, a drop rate cannot be diagnosed.
+    assert any("404" in r.getMessage() for r in caplog.records)
+
+
+@patch("random.choice", return_value={"User-Agent": "Mozilla/5.0"})
+def test_fetch_until_success_warns_when_the_retry_budget_runs_out(mock_random_choice, caplog):
+    session = MagicMock()
+    session.get.return_value = MagicMock(status_code=429, headers={})
+    policy = HttpRequestPolicy(
+        max_retries=2,
+        initial_backoff=1,
+        retryable_status_codes=(429,),
+        user_agent_headers=({"User-Agent": "Mozilla/5.0"},),
+    )
+
+    with caplog.at_level(logging.WARNING, logger="budget"):
+        fetch_until_success(
+            "http://example.com/job/2",
+            logger=logging.getLogger("budget"),
+            session=session,
+            policy=policy,
+            sleep=lambda _: None,
+        )
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("429" in m and "2 attempts" in m for m in messages)

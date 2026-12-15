@@ -18,6 +18,20 @@ def get_random_header(headers: Sequence[dict[str, str]] | None = None) -> dict[s
     return random.choice(list(headers or USER_AGENT_HEADERS))
 
 
+def _retry_after_seconds(header_value: str | None) -> float:
+    """Return the Retry-After delay in seconds, or 0 when absent or unparseable.
+
+    Only the delay-seconds form is handled. The HTTP-date form is rare here and a
+    bad parse would be worse than falling back to the caller's own backoff.
+    """
+    if not header_value:
+        return 0.0
+    try:
+        return max(0.0, float(str(header_value).strip()))
+    except ValueError:
+        return 0.0
+
+
 def fetch_until_success(
     url: str,
     logger=None,
@@ -45,7 +59,9 @@ def fetch_until_success(
     sleep_fn = sleep or time.sleep
 
     current_backoff = request_policy.initial_backoff
+    last_status: int | str = "no response"
     for attempt in range(1, request_policy.max_retries + 1):
+        retry_after = None
         try:
             active_logger.debug(
                 "Attempting to fetch data from %s (Attempt %s/%s)",
@@ -63,16 +79,25 @@ def fetch_until_success(
                 active_logger.debug("Successfully fetched data from %s", url)
                 return response
 
+            last_status = response.status_code
+            retry_after = response.headers.get("Retry-After") if response.headers else None
             active_logger.debug("Received status code %s from %s", response.status_code, url)
             if response.status_code not in request_policy.retryable_status_codes:
-                active_logger.debug(
-                    "Status code %s is not retryable for %s",
-                    response.status_code,
+                # Terminal: a non-retryable status is why a job silently disappears
+                # from a run, so it is reported rather than hidden at DEBUG.
+                active_logger.warning(
+                    "Giving up on %s: status %s is not retryable.",
                     url,
+                    response.status_code,
                 )
                 return None
+            if retry_after:
+                active_logger.warning(
+                    "Status %s from %s with Retry-After: %s", response.status_code, url, retry_after
+                )
 
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as error:
+            last_status = type(error).__name__
             active_logger.debug(
                 "Request error: %s. Retrying... (Attempt %s/%s)",
                 error,
@@ -80,9 +105,10 @@ def fetch_until_success(
                 request_policy.max_retries,
             )
         except requests.exceptions.RequestException as error:
-            active_logger.debug(
-                "Request failed without retry: %s (Attempt %s/%s)",
-                error,
+            active_logger.warning(
+                "Giving up on %s: %s (attempt %s/%s).",
+                url,
+                type(error).__name__,
                 attempt,
                 request_policy.max_retries,
             )
@@ -91,11 +117,19 @@ def fetch_until_success(
         if attempt == request_policy.max_retries:
             break
 
-        sleep_fn(current_backoff)
+        # Honour Retry-After when the server sends one: guessing a shorter backoff
+        # than the server asked for is what keeps a rate limit alive.
+        wait = max(current_backoff, _retry_after_seconds(retry_after))
+        sleep_fn(min(wait, request_policy.max_backoff))
         current_backoff = min(
             max(current_backoff * 2, current_backoff),
             request_policy.max_backoff,
         )
 
-    active_logger.debug("Max retries reached. Unable to fetch jobs from %s", url)
+    active_logger.warning(
+        "Giving up on %s after %s attempts; last outcome: %s.",
+        url,
+        request_policy.max_retries,
+        last_status,
+    )
     return None
