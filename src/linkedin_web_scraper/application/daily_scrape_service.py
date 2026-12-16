@@ -6,6 +6,7 @@ from time import perf_counter
 
 import pandas as pd
 
+from linkedin_web_scraper.application.collection_loss import CollectionLoss
 from linkedin_web_scraper.application.linkedin_job_scraper import LinkedInJobScraper
 from linkedin_web_scraper.application.storage import ScrapeRunContext, ScrapeStorage
 from linkedin_web_scraper.config.job_scraper_config_factory import JobScraperConfigFactory
@@ -54,6 +55,8 @@ class DailyScrapeService:
         self.config_factory = config_factory
         self.file_manager_cls = file_manager_cls
         self.storage = storage or storage_cls(logger=self.logger)
+        self._collection_loss = CollectionLoss()
+        self.collection_acceptable = True
 
     def run_for_location(
         self,
@@ -115,6 +118,7 @@ class DailyScrapeService:
                 )
                 scraper = self.scraper_cls(logger=self.logger, config=config)
                 scraper_results.append(scraper.run())
+                self._collection_loss.add(scraper)
 
             combined_jobs = pd.concat(scraper_results, ignore_index=True)
             self.storage.store_jobs(run_id, combined_jobs)
@@ -217,4 +221,7 @@ class DailyScrapeService:
         self.logger.info(
             "Web scraping for all cities completed in %.2f seconds.", perf_counter() - overall_start
         )
+        # Reported after the data is saved, never before: a partial collection is
+        # still worth keeping, so this sets the verdict rather than aborting.
+        self.collection_acceptable = self._collection_loss.report(self.logger)
         return combined_jobs

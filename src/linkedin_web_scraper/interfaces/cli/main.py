@@ -201,7 +201,10 @@ def main(
             print(_format_plan(runner.describe_daily(runtime_config)), file=output)
             return 0
         runner.run_daily(runtime_config)
-        return 0
+        # Exit 1 on an incomplete collection. The jobs are already persisted and
+        # exported by this point, so the workflow keeps the day's data and still
+        # goes red instead of reporting on a market it largely failed to see.
+        return 0 if getattr(runner, "collection_acceptable", True) else 1
 
     if command == "scrape" and scrape_command == "once":
         _apply_once_overrides(runtime_config, parsed_args)

@@ -204,3 +204,39 @@ def test_cli_main_backfill_dry_run_overrides_apply():
     assert result == 0
     assert FakeRunner.describe_calls == ["backfill"]
     assert not FakeRunner.backfill_calls
+
+
+class _IncompleteRunner(FakeRunner):
+    """A runner whose scrape ran but collected too little to trust."""
+
+    collection_acceptable = False
+
+
+def test_cli_exits_nonzero_when_the_collection_was_incomplete():
+    _reset_fake_runner()
+
+    result = cli_main_module.main(
+        [],
+        runner_cls=_IncompleteRunner,
+        configure_logging_fn=lambda **kwargs: None,
+        logger_factory=lambda name: object(),
+    )
+
+    # The scrape itself succeeded and its data is persisted, so the run must
+    # still report failure rather than pass green over an under-collected market.
+    assert result == 1
+    assert len(FakeRunner.run_daily_calls) == 1
+
+
+def test_a_runner_without_the_verdict_still_exits_zero():
+    """Older runners, and every non-daily path, must not start failing."""
+    _reset_fake_runner()
+
+    result = cli_main_module.main(
+        [],
+        runner_cls=FakeRunner,
+        configure_logging_fn=lambda **kwargs: None,
+        logger_factory=lambda name: object(),
+    )
+
+    assert result == 0

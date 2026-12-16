@@ -35,6 +35,7 @@ class RuntimeRunner:
         self.logger = resolve_logger(logger, name=__name__)
         self.daily_service_cls = daily_service_cls
         self.storage_cls = storage_cls
+        self.collection_acceptable = True
 
     def build_storage_url(self, runtime_config: RuntimeConfig) -> str:
         """Resolve the SQLite storage URL from runtime settings."""
@@ -113,7 +114,7 @@ class RuntimeRunner:
         service = self.daily_service_cls(logger=self.logger, storage=storage)
         config = runtime_config.scrape_daily
         try:
-            return service.run_daily(
+            frame = service.run_daily(
                 cities=config.cities,
                 position=config.position,
                 enrichment_provider=config.enrichment_provider,
@@ -123,6 +124,10 @@ class RuntimeRunner:
                 output_dir=config.output_dir,
                 combined_file_name=config.combined_file_name,
             )
+            # Surfaced for the CLI's exit code. The run still returns its data:
+            # an incomplete collection is reported, not thrown away.
+            self.collection_acceptable = getattr(service, "collection_acceptable", True)
+            return frame
         finally:
             self._dispose_storage(storage)
 
