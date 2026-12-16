@@ -2,9 +2,27 @@ name: Daily Scrape
 
 on:
   schedule:
-    - cron: "30 12 * * *"
+    # One title per slot, spread across the day. Running all four back to back in
+    # one job sent the whole volume as a single burst and LinkedIn answered with
+    # 429s: run 49731077480 abandoned 164 of 857 detail fetches (19.1%), every one
+    # of them a 429 that exhausted its retry budget. Same daily volume, four
+    # windows. See issue #38.
+    - cron: "30 12 * * *" # Data Scientist
+    - cron: "10 15 * * *" # Software Developer
+    - cron: "50 17 * * *" # AI/ML Engineer
+    - cron: "20 20 * * *" # Forward Deployed Engineer
   workflow_dispatch:
     inputs:
+      config:
+        description: "Runtime config to scrape (defaults to every title, sequentially)"
+        type: choice
+        default: all
+        options:
+          - all
+          - .github/runtime/daily.toml
+          - .github/runtime/software-developer.toml
+          - .github/runtime/ai-ml-engineer.toml
+          - .github/runtime/fde.toml
       allow_fresh_state:
         description: "Start with a fresh state database when the data-latest release asset is missing (first-run bootstrap only)"
         type: boolean
@@ -30,6 +48,43 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      - name: Resolve the configs for this run
+        id: configs
+        shell: bash
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+          DISPATCH_CONFIG: ${{ inputs.config }}
+        run: |
+          set -euo pipefail
+          # A scheduled run scrapes the one title its cron slot owns. A dispatch
+          # scrapes what it asked for, defaulting to all four sequentially so a
+          # manual catch-up still collects everything.
+          case "${SCHEDULE:-}" in
+            "30 12 * * *") configs=".github/runtime/daily.toml" ;;
+            "10 15 * * *") configs=".github/runtime/software-developer.toml" ;;
+            "50 17 * * *") configs=".github/runtime/ai-ml-engineer.toml" ;;
+            "20 20 * * *") configs=".github/runtime/fde.toml" ;;
+            "")
+              if [ -n "${DISPATCH_CONFIG:-}" ] && [ "${DISPATCH_CONFIG}" != "all" ]; then
+                configs="${DISPATCH_CONFIG}"
+              else
+                configs=".github/runtime/daily.toml .github/runtime/software-developer.toml .github/runtime/ai-ml-engineer.toml .github/runtime/fde.toml"
+              fi
+              ;;
+            *)
+              echo "::error::Unmapped schedule '${SCHEDULE}'. Add it to the case in this step, or a cron slot will scrape nothing."
+              exit 1
+              ;;
+          esac
+          for config in ${configs}; do
+            if [ ! -f "${config}" ]; then
+              echo "::error::Config ${config} does not exist."
+              exit 1
+            fi
+          done
+          echo "configs=${configs}" >> "$GITHUB_OUTPUT"
+          echo "Scraping: ${configs}"
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -102,10 +157,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for config in .github/runtime/daily.toml \
-                        .github/runtime/software-developer.toml \
-                        .github/runtime/ai-ml-engineer.toml \
-                        .github/runtime/fde.toml; do
+          for config in ${{ steps.configs.outputs.configs }}; do
             echo "::group::dry run ${config}"
             linkedin-webscraper scrape daily --config "${config}" --dry-run
             echo "::endgroup::"
@@ -120,11 +172,10 @@ jobs:
           set -euo pipefail
           # Sequential on purpose. A matrix would quadruple the instantaneous
           # request rate from one runner IP, which is what gets this scraper
-          # rate-limited into silent under-collection.
-          for config in .github/runtime/daily.toml \
-                        .github/runtime/software-developer.toml \
-                        .github/runtime/ai-ml-engineer.toml \
-                        .github/runtime/fde.toml; do
+          # rate-limited into silent under-collection. A scheduled run normally
+          # resolves to a single config anyway; the loop is what keeps a manual
+          # catch-up dispatch able to collect every title in one go.
+          for config in ${{ steps.configs.outputs.configs }}; do
             echo "::group::scrape ${config}"
             linkedin-webscraper scrape daily --config "${config}"
             echo "::endgroup::"
@@ -198,7 +249,7 @@ jobs:
           {
             echo "## Daily scrape"
             echo
-            echo "- Workflow config: .github/runtime/daily.toml"
+            echo "- Configs scraped: ${{ steps.configs.outputs.configs }}"
             echo "- State: data-latest release asset (exports on the data branch)"
             echo "- Artifact retention: 14 days"
             echo "- Trigger: ${{ github.event_name }}"
