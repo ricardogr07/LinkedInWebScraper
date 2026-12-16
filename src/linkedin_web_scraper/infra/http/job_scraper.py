@@ -42,6 +42,12 @@ class JobScraper:
         self.jobs: list[dict[str, str]] = []
         self._sleep = sleep or time.sleep
         self._requests_made = 0
+        # Collection losses, accumulated so a run can report its own completeness.
+        # Per-batch warnings alone let a run finish green while dropping 19% of
+        # its detail fetches, which is how the enrichment outage stayed hidden.
+        self.details_requested = 0
+        self.details_dropped = 0
+        self.pages_skipped = 0
 
     def _fetch(self, url: str):
         """Fetch one URL, pausing first unless it is the first request of this scraper."""
@@ -81,6 +87,7 @@ class JobScraper:
                 self.logger.info("Parsing data for page %s/%s.", current_page, total_pages)
                 self.parse_job_data(response.content)
 
+            self.pages_skipped += skipped_pages
             if skipped_pages:
                 self.logger.warning(
                     "Skipped %s of %s result pages for %s; collection is incomplete.",
@@ -260,6 +267,8 @@ class JobScraper:
 
         self.logger.info("Finished fetching job descriptions for %s jobs.", len(extracted_data))
         failed = df_jobs.shape[0] - len(fetched_indices)
+        self.details_requested += df_jobs.shape[0]
+        self.details_dropped += failed
         if failed:
             self.logger.warning(
                 "Dropped %s of %s jobs whose detail page could not be fetched.",

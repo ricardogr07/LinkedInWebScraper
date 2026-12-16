@@ -54,6 +54,21 @@ class LinkedInJobScraper:
         if self.config.enrichment_provider is not EnrichmentProvider.NONE:
             self.description_processor = self._create_description_processor(enricher)
 
+    @property
+    def details_requested(self) -> int:
+        """Detail fetches attempted by the underlying scraper."""
+        return getattr(self.job_scraper, "details_requested", 0)
+
+    @property
+    def details_dropped(self) -> int:
+        """Detail fetches abandoned, so those postings are missing from this run."""
+        return getattr(self.job_scraper, "details_dropped", 0)
+
+    @property
+    def pages_skipped(self) -> int:
+        """Result pages never parsed, so their postings were never even seen."""
+        return getattr(self.job_scraper, "pages_skipped", 0)
+
     def _initialize_advanced_config(self) -> None:
         """Load optional overrides from the advanced config object."""
         self.location_mapping = None

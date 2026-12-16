@@ -164,22 +164,37 @@ jobs:
           done
 
       - name: Run daily scrape
+        id: scrape
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
           # Sequential on purpose. A matrix would quadruple the instantaneous
           # request rate from one runner IP, which is what gets this scraper
           # rate-limited into silent under-collection. A scheduled run normally
           # resolves to a single config anyway; the loop is what keeps a manual
           # catch-up dispatch able to collect every title in one go.
+          incomplete=0
           for config in ${{ steps.configs.outputs.configs }}; do
             echo "::group::scrape ${config}"
-            linkedin-webscraper scrape daily --config "${config}"
+            # Exit 1 means the scrape ran but dropped too many detail fetches to
+            # trust its counts. The data is already persisted, so the failure is
+            # deferred: publish and export first, then go red at the end.
+            if ! linkedin-webscraper scrape daily --config "${config}"; then
+              status=$?
+              if [ "${status}" -eq 1 ]; then
+                echo "::warning::${config} collected incompletely; failing after the data is published."
+                incomplete=1
+              else
+                echo "::error::${config} failed with exit ${status}."
+                exit "${status}"
+              fi
+            fi
             echo "::endgroup::"
           done
+          echo "incomplete=${incomplete}" >> "$GITHUB_OUTPUT"
 
       - name: Publish state to data-latest release
         env:
@@ -230,6 +245,13 @@ jobs:
           fi
           git commit -m "Daily scrape $(date -u +%F)"
           git push origin HEAD:data
+
+      - name: Fail an incomplete collection
+        if: steps.scrape.outputs.incomplete == '1'
+        shell: bash
+        run: |
+          echo "::error::This run dropped more detail fetches than the threshold allows, so its per-title counts under-report the market. The data it did collect has been published and exported. See issue #38."
+          exit 1
 
       - name: Upload scrape artifacts
         if: always()
