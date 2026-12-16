@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import tomllib
 from pathlib import Path
 
@@ -171,6 +172,38 @@ def test_daily_workflow_runs_every_title_config_sequentially() -> None:
     # One runner IP: a matrix would quadruple the instantaneous request rate.
     assert "strategy:" not in text
     assert "matrix:" not in text
+
+
+def test_every_title_owns_exactly_one_schedule_slot() -> None:
+    """Four titles in one burst drew 429s on 19% of detail fetches (issue #38).
+
+    Each cron slot must map to exactly one config, and every config must own a
+    slot: an unmapped slot aborts the run, but a config with no slot would just
+    stop being collected, silently.
+    """
+    # ponytail: regex over the text, not a YAML parse. pyyaml is not a declared
+    # test dependency and this file is the only reason it would become one.
+    text = _read(".github/workflows/daily-scrape.yml")
+    crons = re.findall(r'- cron: "([^"]+)"', text)
+
+    assert len(crons) == len(_TITLE_CONFIGS)
+    assert len(set(crons)) == len(crons)
+
+    mapped = dict(re.findall(r'"([^"]+\*)"\)\s+configs="(\.github/runtime/[a-z-]+\.toml)"', text))
+    assert set(mapped) == set(crons), "every cron slot needs a branch in the resolve step"
+    assert {path.rsplit("/", 1)[1] for path in mapped.values()} == set(_TITLE_CONFIGS)
+
+    # Spread across the day, not clustered: same volume, separate windows.
+    hours = sorted(int(cron.split()[1]) for cron in crons)
+    assert min(b - a for a, b in zip(hours, hours[1:], strict=False)) >= 2
+
+
+def test_daily_workflow_fails_loudly_on_an_unmapped_schedule() -> None:
+    text = _read(".github/workflows/daily-scrape.yml")
+
+    # A new cron with no branch would otherwise scrape the dispatch default.
+    assert "Unmapped schedule" in text
+    assert "steps.configs.outputs.configs" in text
 
 
 def test_tox_config_exposes_smoke_and_preflight() -> None:
