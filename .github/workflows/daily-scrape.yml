@@ -7,10 +7,18 @@ on:
     # 429s: run 49731077480 abandoned 164 of 857 detail fetches (19.1%), every one
     # of them a 429 that exhausted its retry budget. Same daily volume, four
     # windows. See issue #38.
-    - cron: "30 12 * * *" # Data Scientist
+    #
+    # FDE and Data Scientist are swapped deliberately, as an experiment. After the
+    # split, three titles landed at 2.4%, 3.9% and 0.0% but the last slot (FDE at
+    # 20:20) dropped 15.7%, which is nearly all of the residual loss. Two causes fit
+    # equally well: a per-day budget that the final slot pays for, or something about
+    # that hour or that title's result set. Swapping the first and last slots tells
+    # them apart: loss that stays at 20:20 is the slot, loss that follows FDE to
+    # 12:30 is the title.
+    - cron: "30 12 * * *" # Forward Deployed Engineer (was Data Scientist)
     - cron: "10 15 * * *" # Software Developer
     - cron: "50 17 * * *" # AI/ML Engineer
-    - cron: "20 20 * * *" # Forward Deployed Engineer
+    - cron: "20 20 * * *" # Data Scientist (was Forward Deployed Engineer)
   workflow_dispatch:
     inputs:
       config:
@@ -61,10 +69,10 @@ jobs:
           # scrapes what it asked for, defaulting to all four sequentially so a
           # manual catch-up still collects everything.
           case "${SCHEDULE:-}" in
-            "30 12 * * *") configs=".github/runtime/daily.toml" ;;
+            "30 12 * * *") configs=".github/runtime/fde.toml" ;;
             "10 15 * * *") configs=".github/runtime/software-developer.toml" ;;
             "50 17 * * *") configs=".github/runtime/ai-ml-engineer.toml" ;;
-            "20 20 * * *") configs=".github/runtime/fde.toml" ;;
+            "20 20 * * *") configs=".github/runtime/daily.toml" ;;
             "")
               if [ -n "${DISPATCH_CONFIG:-}" ] && [ "${DISPATCH_CONFIG}" != "all" ]; then
                 configs="${DISPATCH_CONFIG}"
