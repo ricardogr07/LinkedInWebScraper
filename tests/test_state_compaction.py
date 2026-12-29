@@ -10,6 +10,7 @@ import pandas as pd
 
 from linkedin_web_scraper.application.storage import ScrapeRunContext
 from linkedin_web_scraper.config.storage import build_sqlite_storage_url
+from linkedin_web_scraper.infra.openai.models import NOT_AVAILABLE
 from linkedin_web_scraper.infra.storage.sqlite import SQLiteScrapeStorage
 
 TEST_TMP_ROOT = Path(".tmp") / "state-compaction-tests"
@@ -27,7 +28,7 @@ def _context(position: str) -> ScrapeRunContext:
     )
 
 
-def _job(job_id: str, *, enriched: bool) -> dict[str, object]:
+def _job(job_id: str, *, enriched: bool, short_description: str | None = None) -> dict[str, object]:
     row: dict[str, object] = {
         "JobID": job_id,
         "Title": "Data Scientist",
@@ -42,7 +43,7 @@ def _job(job_id: str, *, enriched: bool) -> dict[str, object]:
     }
     if enriched:
         row |= {
-            "ShortDescription": "Build ML pipelines and deploy models.",
+            "ShortDescription": short_description or "Build ML pipelines and deploy models.",
             "TechStack": "Python, SQL",
             "YoE": "3+ years",
             "MinLevelStudies": "Bachelor",
@@ -73,6 +74,16 @@ def test_compaction_drops_settled_bulk_and_keeps_every_consumed_field() -> None:
     storage.store_jobs(old_bare_run, pd.DataFrame([_job("old-bare", enriched=False)]))
     storage.finish_run(old_bare_run, row_count=1)
 
+    # An enrichment row exists, but the provider returned nothing usable and both adapters
+    # normalized the summary to NOT_AVAILABLE. Stripping here would trade a real description
+    # for the string "N/A" downstream, permanently.
+    old_placeholder_run = storage.begin_run(_context("Old placeholder"))
+    storage.store_jobs(
+        old_placeholder_run,
+        pd.DataFrame([_job("old-placeholder", enriched=True, short_description=NOT_AVAILABLE)]),
+    )
+    storage.finish_run(old_placeholder_run, row_count=1)
+
     recent_run = storage.begin_run(_context("Recent enriched"))
     storage.store_jobs(recent_run, pd.DataFrame([_job("recent", enriched=True)]))
     storage.finish_run(recent_run, row_count=1)
@@ -80,14 +91,15 @@ def test_compaction_drops_settled_bulk_and_keeps_every_consumed_field() -> None:
     # Backdate the two "old" runs past the window; the recent run keeps today's timestamp.
     with sqlite3.connect(database_path) as connection:
         connection.execute(
-            "update scrape_runs set finished_at = datetime('now', '-200 days') where id in (?, ?)",
-            (old_run, old_bare_run),
+            "update scrape_runs set finished_at = datetime('now', '-200 days') "
+            "where id in (?, ?, ?)",
+            (old_run, old_bare_run, old_placeholder_run),
         )
 
     result = storage.compact_state(older_than_days=30)
 
-    assert result["snapshots_stripped"] == 1, "only the settled enriched snapshot is strippable"
-    assert result["raw_payloads_nulled"] == 1
+    assert result["snapshots_stripped"] == 1, "only the settled, usably enriched snapshot strips"
+    assert result["raw_payloads_nulled"] == 2, "both settled enrichment rows lose their payload"
     assert result["bytes_after"] < result["bytes_before"], "VACUUM did not reclaim the pages"
 
     with sqlite3.connect(database_path) as connection:
@@ -102,10 +114,14 @@ def test_compaction_drops_settled_bulk_and_keeps_every_consumed_field() -> None:
 
         # No row is ever deleted: the published archive rebuilds every closed period
         # from this database on each run.
-        assert connection.execute("select count(*) from job_snapshots").fetchone()[0] == 3
-        assert connection.execute("select count(*) from scrape_runs").fetchone()[0] == 3
+        assert connection.execute("select count(*) from job_snapshots").fetchone()[0] == 4
+        assert connection.execute("select count(*) from scrape_runs").fetchone()[0] == 4
 
     assert "Description" not in payloads["old-enriched"], "settled bulk survived the pass"
+    # The raw response rides under both names: the current pipeline writes
+    # EnrichmentRawPayload, pre-rename rows still carry OpenAIRawPayload.
+    assert "EnrichmentRawPayload" not in payloads["old-enriched"]
+    assert "OpenAIRawPayload" not in payloads["old-enriched"]
     assert payloads["old-enriched"]["Title"] == "Data Scientist"
     assert payloads["old-enriched"]["Url"] == "https://example.com/jobs/old-enriched"
     assert payloads["old-enriched"]["Industries"] == "Software"
@@ -125,6 +141,10 @@ def test_compaction_drops_settled_bulk_and_keeps_every_consumed_field() -> None:
     # Unenriched settled rows keep their description: enrichment backfill reads it back
     # out of row_json, so stripping one would strand the job permanently unenrichable.
     assert payloads["old-bare"]["Description"].startswith("Build ML pipelines.")
+
+    # NOT_AVAILABLE is not a summary: the placeholder row keeps its description rather than
+    # trading it for "N/A" on the published site.
+    assert payloads["old-placeholder"]["Description"].startswith("Build ML pipelines.")
 
     # Inside the window nothing is touched at all.
     assert payloads["recent"]["Description"].startswith("Build ML pipelines.")

@@ -36,6 +36,11 @@ from linkedin_web_scraper.infra.storage.models import (
     utcnow,
 )
 
+# Dropped from a settled snapshot's row_json by compact_state. The raw payload is carried
+# under both names: EnrichmentRawPayload is what the current pipeline writes, OpenAIRawPayload
+# is what pre-rename rows still hold, and the blob has thousands of each.
+_COMPACTABLE_PAYLOAD_KEYS = ("Description", "EnrichmentRawPayload", "OpenAIRawPayload")
+
 ENRICHMENT_COLUMNS = (
     "ShortDescription",
     "TechStack",
@@ -378,13 +383,18 @@ class SQLiteScrapeStorage(ScrapeStorage):
     def compact_state(self, *, older_than_days: int = 30) -> dict[str, int]:
         """Drop the redundant description bulk from settled runs and reclaim the pages.
 
-        ``Description`` is 79% of ``row_json`` and ``OpenAIRawPayload`` another 7%, so
+        ``Description`` is 79% of ``row_json`` and the raw provider payload another 7%, so
         between them they are most of the state blob. Both are droppable once a run has
         settled, but only under one invariant: the snapshot's enrichment row must carry a
-        non-empty ``short_description``. The only consumer of the text is mx-jobs-insights,
+        usable ``short_description``. The only consumer of the text is mx-jobs-insights,
         which reads ``first_non_empty(payload["Description"], short_description)``, so a row
         that keeps its short description loses no field downstream, and a row that has no
         enrichment yet keeps its description so enrichment backfill can still read it.
+
+        "Usable" excludes ``NOT_AVAILABLE``: both provider adapters normalize a blank summary
+        to that placeholder, and ``_build_enrichment_record`` still persists the row when the
+        model or response metadata came back. Treating the placeholder as a summary would
+        permanently trade a real description for the string "N/A" downstream.
 
         Row deletion is deliberately not done here: the published site renders every closed
         week back to 2026-W04 and every month back to 2026-01 from this database on each run,
@@ -412,14 +422,14 @@ class SQLiteScrapeStorage(ScrapeStorage):
                     "JOIN scrape_runs AS sr ON sr.id = js.run_id "
                     "JOIN job_enrichments AS je "
                     "  ON je.run_id = js.run_id AND je.job_id = js.job_id "
-                    "WHERE coalesce(je.short_description, '') <> '' "
+                    "WHERE trim(coalesce(je.short_description, '')) NOT IN ('', :placeholder) "
                     f"  AND {cutoff_clause.text}"
                 ),
-                params,
+                {**params, "placeholder": NOT_AVAILABLE},
             ).all()
             for snapshot_id, row_json in rows:
                 payload = json.loads(row_json)
-                dropped = [payload.pop(key, None) for key in ("Description", "OpenAIRawPayload")]
+                dropped = [payload.pop(key, None) for key in _COMPACTABLE_PAYLOAD_KEYS]
                 if all(value is None for value in dropped):
                     continue
                 session.execute(
