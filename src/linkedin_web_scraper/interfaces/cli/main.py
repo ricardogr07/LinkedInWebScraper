@@ -94,6 +94,18 @@ def build_parser() -> argparse.ArgumentParser:
     backfill_parser.add_argument("--enrichment-provider", choices=["none", "openai", "anthropic"])
     backfill_parser.add_argument("--enrichment-model")
 
+    compact_parser = subparsers.add_parser(
+        "compact",
+        parents=[common_parent],
+        help="Drop redundant description bulk from settled runs and reclaim the file.",
+    )
+    compact_parser.add_argument(
+        "--older-than-days",
+        type=int,
+        default=30,
+        help="Only touch runs that finished before this many days ago.",
+    )
+
     return parser
 
 
@@ -243,6 +255,26 @@ def main(
         )
         print(_format_plan(summary.as_plan()), file=output)
         return summary.exit_code()
+
+    if command == "compact":
+        older_than_days = getattr(parsed_args, "older_than_days", 30)
+        if getattr(parsed_args, "dry_run", False):
+            print(
+                _format_plan(
+                    {
+                        "command": "compact",
+                        "older_than_days": older_than_days,
+                        "storage_url": runner.build_storage_url(runtime_config),
+                    }
+                ),
+                file=output,
+            )
+            return 0
+        print(
+            _format_plan(runner.compact_state(runtime_config, older_than_days=older_than_days)),
+            file=output,
+        )
+        return 0
 
     parser.error("A valid command is required.")
     return 2
