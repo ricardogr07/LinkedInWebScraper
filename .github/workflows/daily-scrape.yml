@@ -122,6 +122,21 @@ jobs:
         shell: bash
         run: |
           mkdir -p artifacts/state artifacts/jobs artifacts/logs
+          # Only the transfers are retried. The presence checks below are deliberately left
+          # unretried and fatal: a transient API failure there must abort, never masquerade
+          # as "state absent", because a fresh database published with --clobber would
+          # destroy the canonical state.
+          retry_transfer() {
+            local attempt
+            for attempt in 1 2 3; do
+              if "$@"; then
+                return 0
+              fi
+              echo "::warning::Transfer attempt ${attempt} of 3 failed: $*"
+              sleep 10
+            done
+            return 1
+          }
           # A transient API failure must abort the run, never masquerade as "state absent":
           # a fresh database published with --clobber would destroy the canonical state.
           if ! releases=$(gh release list --limit 200 --json tagName --jq '.[].tagName'); then
@@ -139,7 +154,10 @@ jobs:
             fi
           fi
           if [ "$asset_present" = true ]; then
-            gh release download data-latest --pattern linkedin_jobs.sqlite --dir artifacts/state
+            if ! retry_transfer gh release download data-latest --pattern linkedin_jobs.sqlite --dir artifacts/state --clobber; then
+              echo "::error::Could not download the persisted state after 3 attempts."
+              exit 1
+            fi
             echo "State restored from the data-latest release."
           elif [ "${{ inputs.allow_fresh_state }}" = "true" ]; then
             echo "Asset confirmed absent; starting with a fresh state database (allow_fresh_state)."
@@ -204,6 +222,17 @@ jobs:
           done
           echo "incomplete=${incomplete}" >> "$GITHUB_OUTPUT"
 
+      - name: Compact persisted state
+        id: compact
+        shell: bash
+        run: |
+          set -euo pipefail
+          linkedin-webscraper compact --config .github/runtime/daily.toml | tee compact.log
+          {
+            echo "bytes_before=$(grep -oP 'bytes_before: \K[0-9]+' compact.log)"
+            echo "bytes_after=$(grep -oP 'bytes_after: \K[0-9]+' compact.log)"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Publish state to data-latest release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -213,7 +242,15 @@ jobs:
             gh release create data-latest --title "Scraper state (rolling)" --latest=false \
               --notes "Rolling canonical scraper state. The Daily Scrape workflow restores linkedin_jobs.sqlite from this release and uploads the updated copy after each run."
           fi
-          gh release upload data-latest artifacts/state/linkedin_jobs.sqlite --clobber
+          for attempt in 1 2 3; do
+            if gh release upload data-latest artifacts/state/linkedin_jobs.sqlite --clobber; then
+              exit 0
+            fi
+            echo "::warning::Upload attempt ${attempt} of 3 failed."
+            sleep 10
+          done
+          echo "::error::Could not publish the persisted state after 3 attempts."
+          exit 1
 
       - name: Sync exports into data branch
         run: |
@@ -281,6 +318,7 @@ jobs:
             echo
             echo "- Configs scraped: ${{ steps.configs.outputs.configs }}"
             echo "- State: data-latest release asset (exports on the data branch)"
+            echo "- State size: ${{ steps.compact.outputs.bytes_before }} bytes before compaction, ${{ steps.compact.outputs.bytes_after }} bytes after"
             echo "- Artifact retention: 14 days"
             echo "- Trigger: ${{ github.event_name }}"
           } >> "$GITHUB_STEP_SUMMARY"

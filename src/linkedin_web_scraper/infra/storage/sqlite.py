@@ -36,6 +36,11 @@ from linkedin_web_scraper.infra.storage.models import (
     utcnow,
 )
 
+# Dropped from a settled snapshot's row_json by compact_state. The raw payload is carried
+# under both names: EnrichmentRawPayload is what the current pipeline writes, OpenAIRawPayload
+# is what pre-rename rows still hold, and the blob has thousands of each.
+_COMPACTABLE_PAYLOAD_KEYS = ("Description", "EnrichmentRawPayload", "OpenAIRawPayload")
+
 ENRICHMENT_COLUMNS = (
     "ShortDescription",
     "TechStack",
@@ -374,6 +379,110 @@ class SQLiteScrapeStorage(ScrapeStorage):
             ).scalar_one_or_none()
             is not None
         )
+
+    def compact_state(self, *, older_than_days: int = 30) -> dict[str, int]:
+        """Drop the redundant description bulk from settled runs and reclaim the pages.
+
+        ``Description`` is 79% of ``row_json`` and the raw provider payload another 7%, so
+        between them they are most of the state blob. Both are droppable once a run has
+        settled, but only under one invariant: the snapshot's enrichment row must carry a
+        usable ``short_description``. The only consumer of the text is mx-jobs-insights,
+        which reads ``first_non_empty(payload["Description"], short_description)``, so a row
+        that keeps its short description loses no field downstream, and a row that has no
+        enrichment yet keeps its description so enrichment backfill can still read it.
+
+        "Usable" excludes ``NOT_AVAILABLE``: both provider adapters normalize a blank summary
+        to that placeholder, and ``_build_enrichment_record`` still persists the row when the
+        model or response metadata came back. Treating the placeholder as a summary would
+        permanently trade a real description for the string "N/A" downstream.
+
+        Row deletion is deliberately not done here: the published site renders every closed
+        week back to 2026-W04 and every month back to 2026-01 from this database on each run,
+        so deleting old snapshots would empty already-published pages.
+
+        ponytail: one global window, per-table windows only if the ratio ever shifts.
+        """
+        cutoff_clause = text(
+            "coalesce(sr.finished_at, sr.started_at) < datetime('now', :window)"
+            if self.engine.dialect.name == "sqlite"
+            else "coalesce(sr.finished_at, sr.started_at) < dateadd(day, :window_days, sysutcdatetime())"
+        )
+        params: dict[str, Any] = (
+            {"window": f"-{older_than_days} days"}
+            if self.engine.dialect.name == "sqlite"
+            else {"window_days": -older_than_days}
+        )
+
+        before_bytes = self._state_bytes()
+        stripped = 0
+        with self.session_factory.begin() as session:
+            rows = session.execute(
+                text(
+                    "SELECT js.id, js.row_json FROM job_snapshots AS js "
+                    "JOIN scrape_runs AS sr ON sr.id = js.run_id "
+                    "JOIN job_enrichments AS je "
+                    "  ON je.run_id = js.run_id AND je.job_id = js.job_id "
+                    "WHERE trim(coalesce(je.short_description, '')) NOT IN ('', :placeholder) "
+                    f"  AND {cutoff_clause.text}"
+                ),
+                {**params, "placeholder": NOT_AVAILABLE},
+            ).all()
+            for snapshot_id, row_json in rows:
+                payload = json.loads(row_json)
+                dropped = [payload.pop(key, None) for key in _COMPACTABLE_PAYLOAD_KEYS]
+                if all(value is None for value in dropped):
+                    continue
+                session.execute(
+                    text("UPDATE job_snapshots SET row_json = :payload WHERE id = :id"),
+                    {"payload": json.dumps(payload, ensure_ascii=False), "id": snapshot_id},
+                )
+                stripped += 1
+
+            # Through session.connection() rather than session.execute() so the result is a
+            # CursorResult and rowcount is actually available on it.
+            nulled = (
+                session.connection()
+                .execute(
+                    text(
+                        "UPDATE job_enrichments SET raw_payload_json = NULL "
+                        "WHERE raw_payload_json IS NOT NULL AND run_id IN ("
+                        "  SELECT sr.id FROM scrape_runs AS sr "
+                        f"  WHERE {cutoff_clause.text}"
+                        ")"
+                    ),
+                    params,
+                )
+                .rowcount
+            )
+
+        if self.engine.dialect.name == "sqlite":
+            # VACUUM is what actually shrinks the file; deletes alone leave pages allocated.
+            # It cannot run inside a transaction, hence the raw autocommit connection.
+            with self.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+                conn.execute(text("VACUUM"))
+
+        after_bytes = self._state_bytes()
+        self.logger.info(
+            "Compacted state: stripped %s snapshot payload(s), nulled %s raw payload(s), %s -> %s bytes.",
+            stripped,
+            nulled,
+            before_bytes,
+            after_bytes,
+        )
+        return {
+            "snapshots_stripped": stripped,
+            "raw_payloads_nulled": int(nulled),
+            "bytes_before": before_bytes,
+            "bytes_after": after_bytes,
+        }
+
+    def _state_bytes(self) -> int:
+        """Return the on-disk size of a file-backed database, or 0 when it has none."""
+        database = self.engine.url.database
+        if self.engine.dialect.name != "sqlite" or not database or database == ":memory:":
+            return 0
+        path = Path(database)
+        return path.stat().st_size if path.is_file() else 0
 
     def finish_run(
         self,

@@ -153,6 +153,19 @@ class RuntimeRunner:
         finally:
             self._dispose_storage(storage)
 
+    def compact_state(
+        self,
+        runtime_config: RuntimeConfig,
+        *,
+        older_than_days: int = 30,
+    ) -> dict[str, object]:
+        """Shrink the persisted state file and report what the pass reclaimed."""
+        storage = self._build_storage(runtime_config)
+        try:
+            return {"command": "compact", **storage.compact_state(older_than_days=older_than_days)}
+        finally:
+            self._dispose_storage(storage)
+
     def describe_backfill(
         self,
         runtime_config: RuntimeConfig,
