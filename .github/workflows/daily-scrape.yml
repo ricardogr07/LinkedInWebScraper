@@ -253,29 +253,7 @@ jobs:
           exit 1
 
       - name: Sync exports into data branch
-        run: |
-          python - <<'PY'
-          from datetime import datetime, timezone
-          from pathlib import Path
-          import shutil
-
-          run_date = datetime.now(timezone.utc).date().isoformat()
-          data_root = Path(".tmp/data-branch")
-          jobs_source = Path("artifacts/jobs")
-
-          latest_target = data_root / "exports" / "latest"
-          dated_target = data_root / "exports" / run_date
-
-          latest_target.parent.mkdir(parents=True, exist_ok=True)
-
-          if latest_target.exists():
-              shutil.rmtree(latest_target)
-          if dated_target.exists():
-              shutil.rmtree(dated_target)
-
-          shutil.copytree(jobs_source, latest_target)
-          shutil.copytree(jobs_source, dated_target)
-          PY
+        run: python .github/scripts/sync_exports.py
 
       - name: Commit and push export data
         working-directory: .tmp/data-branch

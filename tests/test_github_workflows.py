@@ -87,6 +87,7 @@ def test_daily_workflow_persists_release_state_and_artifacts() -> None:
     assert "allow_fresh_state" in text
     assert "Refusing to start fresh" in text
     assert "git add exports" in text
+    assert "python .github/scripts/sync_exports.py" in text
     assert "git add state" not in text
     assert "actions/setup-python@v7" in text
     assert "actions/upload-artifact@v7" in text

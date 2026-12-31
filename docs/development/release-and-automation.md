@@ -105,7 +105,7 @@ The workflow sequence is:
 5. run a CLI dry run for visibility
 6. run `linkedin-webscraper scrape daily --config .github/runtime/daily.toml`
 7. upload `artifacts/state/linkedin_jobs.sqlite` back to the `data-latest` release with `--clobber`
-8. copy current CSV exports to both `data/exports/latest` and `data/exports/YYYY-MM-DD`
+8. copy current CSV exports to both `data/exports/latest` and `data/exports/YYYY-MM-DD`: `latest` is replaced outright, so it holds the most recent single run, while the dated directory is merged so every schedule slot that ran that day keeps its CSVs
 9. commit and push the export data back to `data`
 10. upload workflow artifacts and summarize the run
 
