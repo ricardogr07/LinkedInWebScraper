@@ -89,6 +89,28 @@ def test_rerunning_a_slot_replaces_its_own_files_only(tmp_path: Path) -> None:
     assert len(list(dated.iterdir())) == 2
 
 
+def test_a_run_that_collected_nothing_leaves_published_exports_alone(tmp_path: Path) -> None:
+    """An empty artifacts/jobs must not wipe exports/latest."""
+
+    data_root = tmp_path / "data-branch"
+    sync_exports(
+        _slot(tmp_path, "ds", {"LinkedIn_Jobs_Data_Scientist_Monterrey.csv": "ds"}),
+        data_root,
+        "2027-01-04",
+    )
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    sync_exports(empty, data_root, "2027-01-04")
+
+    assert [path.name for path in (data_root / "exports" / "latest").iterdir()] == [
+        "LinkedIn_Jobs_Data_Scientist_Monterrey.csv"
+    ]
+    assert [path.name for path in (data_root / "exports" / "2027-01-04").iterdir()] == [
+        "LinkedIn_Jobs_Data_Scientist_Monterrey.csv"
+    ]
+
+
 def test_a_new_date_starts_its_own_directory(tmp_path: Path) -> None:
     data_root = tmp_path / "data-branch"
     sync_exports(

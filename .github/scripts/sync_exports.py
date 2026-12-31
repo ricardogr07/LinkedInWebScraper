@@ -20,6 +20,14 @@ from pathlib import Path
 def sync_exports(jobs_source: Path, data_root: Path, run_date: str) -> None:
     """Publish ``jobs_source`` into the latest and dated export directories."""
 
+    if not jobs_source.is_dir() or not any(jobs_source.iterdir()):
+        # A run that parsed nothing must not erase what the last one published.
+        # The restore step pre-creates artifacts/jobs, and both CSV writers
+        # return early on an empty frame, so this directory is empty whenever a
+        # scrape yields no rows.
+        print(f"No CSV exports in {jobs_source}; leaving the published exports untouched.")
+        return
+
     latest_target = data_root / "exports" / "latest"
     dated_target = data_root / "exports" / run_date
 
